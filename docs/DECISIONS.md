@@ -7,10 +7,10 @@ ADR-style log. New decisions are appended; superseded ones are marked, not delet
 
 ## D2: From scratch, with a minimal dependency allowlist
 No existing PDF crates. External crates are allowed only where reimplementing would be a project in its own right or a security risk:
-- Fontations (`skrifa`, `read-fonts`)
-- `harfrust`
+- Fontations (`skrifa`, `read-fonts`) — superseded by `otf-fonts` (D34)
+- `harfrust` — superseded by `otf-fonts` (D34)
 - RustCrypto
-- es-runtime's Flate crate
+- es-runtime's Flate crate — superseded by `otf-compress` (D33)
 - `otf-pixels`
 
 ## D3: No shared crypto crate
@@ -129,7 +129,7 @@ Supersedes D10 and the `runtime:pdf` deliverables in PLAN §5, §6 and §8. This
 - The interpreter (`otf-pdf-content`) needs fonts only through its `Font` and `FontLoader` traits, so the plan's order holds: `content` sits below `font` and `text`.
 - Reading order is the content stream's, joining glyphs that continue a baseline and inserting a space where the gap exceeds 0.2 em, which is what `pdftotext -raw` does. No column or block analysis, no bidirectional reordering (right-to-left text comes out in visual order), and Indic text is extracted as ToUnicode gives it (some shaped forms come out in visual order). These are candidates for later work, not regressions to guard.
 - Annotation appearances are run after the page, as viewers draw them and `pdftotext` extracts them. Hidden and NoView annotations and popups are skipped. Glyphs outside the clip, approximated by its page-space bounding box, are dropped.
-- Unicode comes from, in order: ToUnicode; the CMap (Unicode CMaps); the Adobe collection tables (CID fonts); glyph names (Adobe Glyph List, `uniXXXX`, `uXXXXX`, suffixes, ligatures); the embedded TrueType/OpenType cmap (via skrifa); Latin-1 for non-symbolic simple fonts. Predefined legacy CJK CMaps (Shift-JIS, EUC, GBK, Big5) split codes by a one-or-two-byte rule but have no code → CID data, so those files rely on ToUnicode.
+- Unicode comes from, in order: ToUnicode; the CMap (Unicode CMaps); the Adobe collection tables (CID fonts); glyph names (Adobe Glyph List, `uniXXXX`, `uXXXXX`, suffixes, ligatures); the embedded TrueType/OpenType cmap (via skrifa; `otf-fonts-core` since D34); Latin-1 for non-symbolic simple fonts. Predefined legacy CJK CMaps (Shift-JIS, EUC, GBK, Big5) split codes by a one-or-two-byte rule but have no code → CID data, so those files rely on ToUnicode.
 - Acceptance, measured as character error rate with whitespace ignored. Labelled subset of the external corpus against poppler's `pdftotext -raw` (40 Latin, 2 CJK files; the corpus has no Indic text poppler extracts): Latin 0.35%, CJK 0.0%. Indic and CJK fixtures printed by Chromium and LibreOffice (Hindi, Bengali, Tamil, Telugu, Chinese, Japanese, Korean) against their source text: 0.0%. Thresholds per group: Latin and CJK 2%, Indic 3%. Every external file that opens extracts without error (`corpus/baseline/text.txt` lists only the 10 that do not open).
 
 ## D28: Font data tables
@@ -157,3 +157,18 @@ Amends D30. Two sanitize categories rewrite page content: `hidden_layers` and `i
 - **Invisible text** is text shown in rendering mode 3 (mode 7 is left: it clips). Every removed text-showing operation becomes a `TJ` of numbers only that moves the text position by the same advance, computed from the font as the interpreter computes it, so text after it in the same text object stays in place; `'` and `"` keep their line move and spacing. It is off in every profile, so scans stay searchable; `SanitizeOptions::ALL` includes it.
 - `PRIVACY` (and so `STRICT`) now includes `hidden_layers`; `ALL` is `STRICT` plus `invisible_text`.
 - Acceptance: every external corpus file that opens sanitizes with `ALL`, saves, reopens with the same page count and extracts text on every page it did before (`corpus/baseline/sanitize.txt` is empty); the passes removed something from 154 of them. Known gap: an XObject cut from a hidden layer is also removed from pattern and Type 3 resources, which are not walked, so a visible use there is lost.
+
+## D33: Compression from otf-compress
+Amends D2 and D13. `otf-compress` (the ecosystem's compression crate, pure Rust, every decoder bounded by an output limit) replaces `flate2`. `otf-pdf-syntax` uses its `deflate`, `runlength` and `brotli` features; `otf-pdf-doc` compresses through `filters::flate_encode`, so only the syntax crate names it.
+- Flate is decoded with its streaming zlib and raw-deflate decoders, fed 1 KiB of input at a time so `max_decoded_size` and `max_compression_ratio` are checked as output grows, and so a corrupt stream keeps what decoded before the failing piece (lenient mode, as before). Data after the zlib trailer is ignored, as before.
+- RunLength uses its one-shot decoder. A run cut off by the end of the data is now an error without the decoded start, a rare case the old decoder salvaged.
+- `/BrotliDecode` (the PDF Association's extension, read only) uses its Brotli decoder, which wraps Dropbox's `brotli-decompressor`; that crate enters our tree through `otf-compress` and is accepted with it. Predictors apply as for Flate.
+- LZW stays ours: `otf-compress` ties early change to MSB-first bit order and cannot decode `/EarlyChange 0`. It moves when `otf-compress` can.
+- Saved output changes once, because the encoder differs; it stays deterministic. es-runtime's `flate2` pin no longer constrains this project.
+
+## D34: Fonts from otf-fonts
+Amends D2. The ecosystem's font project, `otf-fonts`, is the only project that depends on Fontations and HarfRust, so a build that links PDF, 2D-Engine and Pixels carries one `read-fonts`. `skrifa`, `read-fonts` and `harfrust` leave the allowlist; the `otf-fonts-*` crates join it. Today `otf-pdf-font` uses `otf-fonts-core` for embedded TrueType/OpenType cmaps; creation will use its shaping, layout and subsetting (D35). Anything font-related that `otf-fonts` lacks is added there, not here.
+
+## D35: Creation draws with 2D-Engine and writes here
+Amends PLAN Phase 6. 2D-Engine stays generic: it owns the scene (paths, paints, strokes, transforms, clips, layers, glyph runs) and rasterization, and knows no file formats. Output formats live in the projects that own them, as readers already do (2D-Engine D-60): this project turns scenes into PDF, the SVG project into SVG. So this project defines no shape, paint or colour API; it provides a page writer (operators and resources, also used for form and signature appearances), font embedding through `otf-fonts`, scene → PDF, and the document-level features a scene does not carry (pages, links, outlines, metadata, attachments, tags). Phase 6 may run before Phases 4 and 5, since forms and signature appearances reuse the page writer.
+

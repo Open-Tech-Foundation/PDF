@@ -8,6 +8,27 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **otf-pdf-syntax:** The `/BrotliDecode` filter (the PDF Association's Brotli
+  extension), with predictors as for Flate. `Brotli-Prototype-FileA.pdf` now
+  opens.
+- **otf-pdf-syntax:** `filters::flate_encode`, the Flate compression full
+  saves use.
+
+### Changed
+- **otf-pdf-syntax:** Flate, raw deflate and RunLength are decoded by
+  `otf-compress` instead of `flate2` and our own RunLength decoder (D33).
+  Limits and lenient repair are unchanged, except that a RunLength stream
+  cut off inside a run is now an error, without its decoded start.
+- **otf-pdf-doc:** Full saves compress with `otf-compress`. The compressed
+  bytes differ from 0.2.0's, so output changes once; it is still
+  deterministic.
+- **otf-pdf-font:** Embedded TrueType/OpenType cmaps are read through
+  `otf-fonts-core` instead of `skrifa` (D34). Fonts in a `.ttc` collection
+  now load (the first font is used).
+- `skrifa`, `read-fonts`, `harfrust` and `flate2` are no longer
+  dependencies; `otf-compress` and `otf-fonts-core` are (D33, D34).
+
 ## [0.2.0] - 2026-11-03
 
 ### Added

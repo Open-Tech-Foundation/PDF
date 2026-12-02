@@ -13,7 +13,7 @@ authors.workspace = true
 otf-pdf-syntax.workspace = true
 otf-pdf-doc.workspace = true
 otf-pdf-content.workspace = true
-skrifa.workspace = true
+otf-fonts-core.workspace = true
 
 [lints]
 workspace = true

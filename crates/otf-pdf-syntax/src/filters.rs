@@ -4,11 +4,14 @@
 //! JBIG2, CCITT) are left encoded: decoding stops at the first of them and the
 //! rest of the chain is returned for the caller (the renderer, Phase 8).
 //!
+//! Flate, RunLength and Brotli come from `otf-compress` (DECISIONS.md D33);
+//! LZW, ASCIIHex, ASCII85 and the predictors are decoded here.
+//!
 //! Every decoder enforces [`Limits::max_decoded_size`] and
 //! [`Limits::max_compression_ratio`] while it produces output, so a
 //! decompression bomb is stopped before it allocates, not after.
 
-use flate2::{Decompress, FlushDecompress, Status};
+use otf_compress::{ErrorKind, Level, ZlibStream, brotli, deflate, runlength};
 
 use crate::diag::{DiagnosticKind, Diagnostics};
 use crate::error::{Error, Result};
@@ -112,6 +115,7 @@ pub fn decode(
             b"ASCIIHexDecode" => ascii_hex(&data, &mut out),
             b"ASCII85Decode" => ascii85(&data, &mut out),
             b"RunLengthDecode" => run_length(&data, &mut out),
+            b"BrotliDecode" => brotli_decode(&data, &mut out),
             // Decryption happens before filters; the filter itself is a no-op.
             b"Crypt" => out.extend(&data),
             _ => {
@@ -142,7 +146,7 @@ pub fn decode(
             }
         }
         data = out.buf;
-        if matches!(name, b"FlateDecode" | b"LZWDecode")
+        if matches!(name, b"FlateDecode" | b"LZWDecode" | b"BrotliDecode")
             && let Some(p) = params
         {
             data = predict(data, p, limits)?;
@@ -197,6 +201,12 @@ impl<'l> Output<'l> {
     }
 }
 
+/// Compresses `data` with Flate (zlib format), as `/FlateDecode` reads it.
+pub fn flate_encode(data: &[u8]) -> Result<Vec<u8>> {
+    otf_compress::zlib::compress(data, Level::DEFAULT)
+        .map_err(|_| Error::Filter("compression failed"))
+}
+
 fn flate(input: &[u8], out: &mut Output<'_>) -> Result<()> {
     match inflate(input, true, out) {
         // No zlib header: some writers emit raw deflate.
@@ -205,35 +215,95 @@ fn flate(input: &[u8], out: &mut Output<'_>) -> Result<()> {
     }
 }
 
-fn inflate(input: &[u8], zlib: bool, out: &mut Output<'_>) -> Result<()> {
-    const CHUNK: usize = 64 * 1024;
-    let mut d = Decompress::new(zlib);
-    loop {
-        let consumed = usize::try_from(d.total_in()).unwrap_or(usize::MAX);
-        let rest = input.get(consumed..).unwrap_or_default();
-        // Room for one more chunk, but never more than the limit allows plus
-        // one byte (so exceeding it is detected).
-        let len = out.buf.len();
-        let room = (out.limit.saturating_sub(len as u64) + 1).min(CHUNK as u64) as usize;
-        // Exact, so amortized doubling cannot allocate past the limit.
-        out.buf.reserve_exact(room);
-        let before_out = d.total_out();
-        let status = d.decompress_vec(rest, &mut out.buf, FlushDecompress::None);
-        out.check(out.buf.len() as u64)?;
-        match status {
-            Ok(Status::StreamEnd) => return Ok(()),
-            Ok(_) => {
-                let consumed_now = usize::try_from(d.total_in()).unwrap_or(usize::MAX);
-                // There was output room, so no progress means the input ran
-                // out before the end marker: truncated, but what decoded is
-                // good.
-                if consumed_now == consumed && d.total_out() == before_out {
-                    return Err(Error::Filter("truncated deflate data"));
-                }
+/// Input is fed to the streaming decoders in pieces this size, so the size
+/// and ratio limits are checked as output grows (one piece of deflate expands
+/// to at most about 1 MiB), and a corrupt stream loses only the output of the
+/// piece that failed.
+const FEED: usize = 1024;
+
+/// The push-and-finish shape every `otf-compress` streaming decoder shares.
+trait Streaming {
+    fn push(&mut self, data: &[u8]) -> otf_compress::Result<Vec<u8>>;
+    fn finish(&mut self) -> otf_compress::Result<Vec<u8>>;
+}
+
+macro_rules! streaming {
+    ($($t:ty),*) => {$(
+        impl Streaming for $t {
+            fn push(&mut self, data: &[u8]) -> otf_compress::Result<Vec<u8>> {
+                <$t>::push(self, data)
             }
-            Err(_) => return Err(Error::Filter("corrupt deflate data")),
+            fn finish(&mut self) -> otf_compress::Result<Vec<u8>> {
+                <$t>::finish(self)
+            }
+        }
+    )*};
+}
+streaming!(ZlibStream, deflate::Decoder, brotli::Decoder);
+
+/// Runs `decoder` over `input` into `out`. What decoded before an error stays
+/// in `out`, for the caller's lenient repair.
+fn stream(
+    mut decoder: impl Streaming,
+    input: &[u8],
+    out: &mut Output<'_>,
+    errors: &FilterErrors,
+) -> Result<()> {
+    for piece in input.chunks(FEED) {
+        let bytes = decoder.push(piece).map_err(|e| errors.map(&e))?;
+        out.extend(&bytes)?;
+    }
+    let bytes = decoder.finish().map_err(|e| errors.map(&e))?;
+    out.extend(&bytes)
+}
+
+/// Our messages for one format's `otf-compress` errors.
+struct FilterErrors {
+    truncated: &'static str,
+    corrupt: &'static str,
+}
+
+impl FilterErrors {
+    fn map(&self, e: &otf_compress::Error) -> Error {
+        match e.kind() {
+            ErrorKind::LimitExceeded => Error::Limit(LimitKind::DecodedSize),
+            ErrorKind::Truncated => Error::Filter(self.truncated),
+            _ => Error::Filter(self.corrupt),
         }
     }
+}
+
+const DEFLATE_ERRORS: FilterErrors = FilterErrors {
+    truncated: "truncated deflate data",
+    corrupt: "corrupt deflate data",
+};
+
+/// The decoder's own limit: one byte past ours, so ours is what reports it.
+fn decoder_limit(out: &Output<'_>) -> usize {
+    usize::try_from(out.limit.saturating_add(1)).unwrap_or(usize::MAX)
+}
+
+fn inflate(input: &[u8], zlib: bool, out: &mut Output<'_>) -> Result<()> {
+    let limit = decoder_limit(out);
+    if zlib {
+        stream(ZlibStream::new(limit), input, out, &DEFLATE_ERRORS)
+    } else {
+        stream(deflate::Decoder::new(limit), input, out, &DEFLATE_ERRORS)
+    }
+}
+
+/// `/BrotliDecode`, from the PDF Association's Brotli extension for PDF 2.0.
+fn brotli_decode(input: &[u8], out: &mut Output<'_>) -> Result<()> {
+    let errors = FilterErrors {
+        truncated: "truncated Brotli data",
+        corrupt: "corrupt Brotli data",
+    };
+    stream(
+        brotli::Decoder::new(decoder_limit(out)),
+        input,
+        out,
+        &errors,
+    )
 }
 
 fn lzw(input: &[u8], early_change: bool, out: &mut Output<'_>) -> Result<()> {
@@ -388,32 +458,15 @@ fn ascii85_group(group: &[u8; 5]) -> Result<[u8; 4]> {
 }
 
 fn run_length(input: &[u8], out: &mut Output<'_>) -> Result<()> {
-    let mut i = 0;
-    while let Some(&len) = input.get(i) {
-        i += 1;
-        match len {
-            128 => return Ok(()),
-            0..=127 => {
-                let n = usize::from(len) + 1;
-                let Some(run) = input.get(i..i + n) else {
-                    out.extend(input.get(i..).unwrap_or_default())?;
-                    return Err(Error::Filter("truncated RunLength data"));
-                };
-                out.extend(run)?;
-                i += n;
-            }
-            _ => {
-                let Some(&b) = input.get(i) else {
-                    return Err(Error::Filter("truncated RunLength data"));
-                };
-                i += 1;
-                for _ in 0..(257 - usize::from(len)) {
-                    out.push(b)?;
-                }
-            }
+    // At most 128:1, under any ratio limit, so only the size limit applies.
+    let bytes = runlength::decompress(input, decoder_limit(out)).map_err(|e| {
+        FilterErrors {
+            truncated: "truncated RunLength data",
+            corrupt: "corrupt RunLength data",
         }
-    }
-    Ok(())
+        .map(&e)
+    })?;
+    out.extend(&bytes)
 }
 
 /// Undoes a PNG or TIFF predictor (§7.4.4.4).
@@ -555,7 +608,6 @@ fn tiff_predict(mut data: Vec<u8>, colors: usize, bpc: usize, row_len: usize) ->
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::Write;
 
     fn filter(name: &str) -> Filter {
         Filter {
@@ -573,9 +625,23 @@ mod tests {
     }
 
     fn zlib(data: &[u8]) -> Vec<u8> {
-        let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-        e.write_all(data).unwrap();
-        e.finish().unwrap()
+        flate_encode(data).unwrap()
+    }
+
+    fn lenient(input: &[u8], name: &str, diags: &Diagnostics) -> Decoded {
+        decode(
+            input,
+            &[filter(name)],
+            &Limits::default(),
+            Strictness::Lenient,
+            Some(diags),
+        )
+        .unwrap()
+    }
+
+    fn brotli(data: &[u8]) -> Vec<u8> {
+        otf_compress::brotli::compress(data, otf_compress::brotli::Quality::new(5).unwrap())
+            .unwrap()
     }
 
     #[test]
@@ -615,9 +681,8 @@ mod tests {
 
     #[test]
     fn raw_deflate_without_header() {
-        let mut e = flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        e.write_all(b"raw deflate").unwrap();
-        assert_eq!(data(&e.finish().unwrap(), "FlateDecode"), b"raw deflate");
+        let raw = deflate::compress(b"raw deflate", Level::DEFAULT).unwrap();
+        assert_eq!(data(&raw, "FlateDecode"), b"raw deflate");
     }
 
     #[test]
@@ -835,5 +900,134 @@ mod tests {
     #[test]
     fn crypt_filter_passthrough() {
         assert_eq!(data(b"abc", "Crypt"), b"abc");
+    }
+
+    #[test]
+    fn flate_encode_is_deterministic() {
+        let text = b"deterministic ".repeat(50);
+        assert_eq!(zlib(&text), zlib(&text));
+        assert!(zlib(&text).len() < text.len());
+    }
+
+    #[test]
+    fn flate_across_many_feeds() {
+        // Larger than one feed of input, so the stream crosses pieces.
+        let mut x = 1u32;
+        let text: Vec<u8> = (0..200_000)
+            .map(|_| {
+                x = x.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                (x >> 24) as u8 & 0x3f
+            })
+            .collect();
+        let z = zlib(&text);
+        assert!(z.len() > FEED * 4);
+        assert_eq!(data(&z, "FlateDecode"), text);
+    }
+
+    #[test]
+    fn flate_trailing_bytes_are_ignored() {
+        let mut z = zlib(b"tail");
+        z.extend_from_slice(b"\r\n\r\n");
+        assert_eq!(data(&z, "FlateDecode"), b"tail");
+    }
+
+    #[test]
+    fn flate_bad_checksum() {
+        let mut z = zlib(b"checksum matters");
+        let last = z.len() - 1;
+        z[last] ^= 0xff;
+        assert!(run(&z, &[filter("FlateDecode")]).is_err());
+        let diags = Diagnostics::default();
+        assert_eq!(lenient(&z, "FlateDecode", &diags).data, b"checksum matters");
+        assert_eq!(diags.snapshot()[0].kind, DiagnosticKind::TruncatedStream);
+    }
+
+    #[test]
+    fn flate_missing_checksum_keeps_data() {
+        let z = zlib(b"no trailer");
+        let diags = Diagnostics::default();
+        let out = lenient(&z[..z.len() - 4], "FlateDecode", &diags);
+        assert_eq!(out.data, b"no trailer");
+    }
+
+    #[test]
+    fn empty_flate_is_an_error() {
+        assert!(run(b"", &[filter("FlateDecode")]).is_err());
+    }
+
+    #[test]
+    fn brotli_roundtrip() {
+        let text = b"Brotli in PDF ".repeat(200);
+        assert_eq!(data(&brotli(&text), "BrotliDecode"), text);
+    }
+
+    #[test]
+    fn brotli_with_png_predictor() {
+        // Two rows of three bytes, each with PNG "Up" (2) filtering.
+        let rows = [2u8, 1, 2, 3, 2, 1, 1, 1];
+        let mut params = Dict::new();
+        params.insert("Predictor", 12i64);
+        params.insert("Columns", 3i64);
+        let f = Filter {
+            name: Name::from("BrotliDecode"),
+            params: Some(params),
+        };
+        let out = run(&brotli(&rows), &[f]).unwrap();
+        assert_eq!(out.data, [1, 2, 3, 2, 3, 4]);
+    }
+
+    #[test]
+    fn brotli_truncated_keeps_prefix() {
+        let text: Vec<u8> = (0..50_000u32).map(|i| (i * 7 % 251) as u8).collect();
+        let b = brotli(&text);
+        let cut = &b[..b.len() / 2];
+        assert!(run(cut, &[filter("BrotliDecode")]).is_err());
+        let diags = Diagnostics::default();
+        let out = lenient(cut, "BrotliDecode", &diags);
+        assert!(!out.data.is_empty());
+        assert!(text.starts_with(&out.data));
+    }
+
+    #[test]
+    fn brotli_garbage_is_an_error() {
+        assert!(run(&[0xff; 16], &[filter("BrotliDecode")]).is_err());
+    }
+
+    #[test]
+    fn brotli_bomb_stops_at_limit() {
+        let b = brotli(&vec![0u8; 4 << 20]);
+        let limits = Limits {
+            max_decoded_size: 1 << 20,
+            ..Limits::default()
+        };
+        let err = decode(
+            &b,
+            &[filter("BrotliDecode")],
+            &limits,
+            Strictness::Lenient,
+            None,
+        );
+        assert!(matches!(err, Err(Error::Limit(_))), "{err:?}");
+    }
+
+    #[test]
+    fn run_length_bomb_stops_at_limit() {
+        // 128 copies per pair, 64 KiB of pairs: 4 MiB out.
+        let input: Vec<u8> = [129u8, b'x'].repeat(32 * 1024);
+        let limits = Limits {
+            max_decoded_size: 1 << 20,
+            ..Limits::default()
+        };
+        let err = decode(
+            &input,
+            &[filter("RunLengthDecode")],
+            &limits,
+            Strictness::Lenient,
+            None,
+        );
+        assert!(
+            matches!(err, Err(Error::Limit(LimitKind::DecodedSize))),
+            "{err:?}"
+        );
     }
 }

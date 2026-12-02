@@ -4,10 +4,10 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use otf_fonts_core::Font as Program;
 use otf_pdf_content::{Font, FontLoader};
 use otf_pdf_doc::Store;
 use otf_pdf_syntax::{Dict, ObjId, Object};
-use skrifa::{FontRef, MetadataProvider};
 
 use crate::cmap::CMap;
 use crate::glyphs::{encoding_by_name, glyph_to_unicode, standard_font, standard_width};
@@ -47,15 +47,17 @@ fn font_file(store: &Store, descriptor: Option<&Dict>) -> Option<(Vec<u8>, &'sta
     None
 }
 
+/// An embedded TrueType/OpenType font program, through `otf-fonts`. A
+/// program it cannot load reads as having no cmap.
+fn load_program(data: &[u8]) -> Option<Program> {
+    Program::from_bytes(data.into(), 0).ok()
+}
+
 /// Glyph id → Unicode from an embedded TrueType/OpenType font's cmap.
-fn reverse_cmap(data: &[u8]) -> HashMap<u32, char> {
+fn reverse_cmap(font: Option<&Program>) -> HashMap<u32, char> {
     let mut out = HashMap::new();
-    if let Ok(font) = FontRef::new(data) {
-        for (ch, gid) in font.charmap().mappings() {
-            if let Some(c) = char::from_u32(ch) {
-                out.entry(u32::from(gid)).or_insert(c);
-            }
-        }
+    for (ch, gid) in font.into_iter().flat_map(Program::chars) {
+        out.entry(gid.0).or_insert(ch);
     }
     out
 }
@@ -348,13 +350,14 @@ fn load_simple(store: &Store, dict: &Dict) -> SimpleFont {
     // The embedded TrueType's own cmap, for symbolic fonts without names.
     let program_unicode = match &program {
         Some((data, b"TrueType" | b"OpenType")) => {
-            let by_gid = reverse_cmap(data);
+            let font = load_program(data);
+            let by_gid = reverse_cmap(font.as_ref());
             let mut out = HashMap::new();
-            if let Ok(font) = FontRef::new(data) {
-                let charmap = font.charmap();
+            if let Some(font) = &font {
+                let map = |code: u32| char::from_u32(code).and_then(|c| font.glyph_id(c));
                 for code in 0u32..256 {
-                    let gid = charmap.map(code).or_else(|| charmap.map(0xf000 + code));
-                    if let Some(c) = gid.and_then(|g| by_gid.get(&u32::from(g)))
+                    let gid = map(code).or_else(|| map(0xf000 + code));
+                    if let Some(c) = gid.and_then(|g| by_gid.get(&g.0))
                         && u32::from(*c) != code + 0xf000
                     {
                         out.insert(code, *c);
@@ -448,7 +451,7 @@ fn load_composite(store: &Store, dict: &Dict) -> CompositeFont {
         _ => None,
     };
     let program_unicode = match font_file(store, descriptor.as_ref()) {
-        Some((data, b"TrueType" | b"OpenType")) => reverse_cmap(&data),
+        Some((data, b"TrueType" | b"OpenType")) => reverse_cmap(load_program(&data).as_ref()),
         _ => HashMap::new(),
     };
     let collection = descendant

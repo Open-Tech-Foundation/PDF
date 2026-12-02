@@ -38,7 +38,7 @@ std::fs::write("out.pdf", doc.save(&SaveOptions::default())?)?;
 
 | Area | |
 | --- | --- |
-| 📖 **Read** | PDF 1.0–2.0; classic and stream xrefs, object streams, incremental updates; page tree with inheritance; Info and XMP metadata, outlines, attachments |
+| 📖 **Read** | PDF 1.0–2.0; classic and stream xrefs, Flate, LZW, RunLength and Brotli streams, object streams, incremental updates; page tree with inheritance; Info and XMP metadata, outlines, attachments |
 | 🔐 **Decrypt** | Standard security handler R2–R6 (RC4, AES-128, AES-256), user and owner passwords; empty passwords open automatically |
 | 🩹 **Repair** | Rebuilds broken xrefs, recovers trailers, catalogs and page trees, fixes wrong stream lengths; every repair is a reported diagnostic |
 | ✏️ **Edit** | Merge, split, extract, reorder, delete, rotate and crop pages; outlines, named destinations, metadata (Info and XMP kept in sync), attachments |
@@ -54,7 +54,7 @@ PDF/A. See the [plan](https://github.com/Open-Tech-Foundation/PDF/blob/main/docs
 
 | Need | How it is met |
 | --- | --- |
-| 🦀 **Pure Rust** | No C libraries; built from scratch on a small, pinned dependency set (RustCrypto, flate2, Fontations) |
+| 🦀 **Pure Rust** | No C libraries; built from scratch on a small, pinned dependency set (RustCrypto, and the ecosystem's own `otf-compress` and `otf-fonts`) |
 | 🛡️ **Safe on hostile input** | `unsafe` is forbidden; malformed files are errors or repairs, never panics; every resource has a limit and a CPU budget hook; seven fuzz targets |
 | 🧪 **Checked against references** | 3,842 real-world test files; files we write are verified by qpdf and poppler; text extraction scored against poppler and known source text |
 | 🔌 **Embeddable** | No I/O, clock, randomness or global state of its own; input through a `Source` trait, output through a `Sink`, entropy injected; types are `Send + Sync` |
@@ -63,7 +63,7 @@ PDF/A. See the [plan](https://github.com/Open-Tech-Foundation/PDF/blob/main/docs
 
 | Check | Result |
 | --- | --- |
-| Open with every page enumerated | 3,832 of 3,842 corpus files; page counts match poppler |
+| Open with every page enumerated | 3,833 of 3,842 corpus files; page counts match poppler |
 | Open → save → open, page content identical | Every file that opens |
 | Files written, checked by qpdf and poppler | 695 files, 0 problems |
 | Decryption, known plaintext (qpdf-encrypted, R2–R6) | 11 of 11 |

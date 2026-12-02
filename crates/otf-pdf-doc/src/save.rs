@@ -13,7 +13,6 @@
 //! encryption draws its randomness from the injected [`Entropy`].
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
-use std::io::Write as _;
 use std::sync::Arc;
 
 use md5::{Digest, Md5};
@@ -589,14 +588,9 @@ fn prepare_stream(stream: &mut Stream, compress_unfiltered: bool) -> Result<()> 
 }
 
 fn compress(stream: &mut Stream) -> Result<()> {
-    let mut e = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    e.write_all(&stream.raw)
-        .and_then(|()| e.finish())
-        .map(|data| {
-            stream.raw = data.into();
-            stream.dict.insert("Filter", Name::from("FlateDecode"));
-        })
-        .map_err(|_| Error::Filter("compression failed"))
+    stream.raw = otf_pdf_syntax::filters::flate_encode(&stream.raw)?.into();
+    stream.dict.insert("Filter", Name::from("FlateDecode"));
+    Ok(())
 }
 
 /// Encrypts an object's strings and, for a stream, its data.

@@ -14,10 +14,9 @@ Consumers:
 
 - **From scratch.** No PDF crates (lopdf, pdf-rs, hayro, pdf-writer, krilla, etc.). Study them; don't depend on them.
 - **External dependency allowlist.** Anything else needs a new entry in `DECISIONS.md` first.
-  - Fonts: `skrifa`, `read-fonts` (Fontations)
-  - Shaping: `harfrust`
+  - Fonts: `otf-fonts` crates (load, shape, lay out, subset); never Fontations or HarfRust directly (D34)
+  - Compression: `otf-compress` (D33)
   - Crypto: RustCrypto crates (`aes`, `cbc`, `rc4`, `md-5`, `sha1`, `sha2`, `sha3`, `rsa`, `p256`/`p384`/`p521`, `ed25519-dalek`, `der`, `x509-cert`, `cms`, `spki`, `pkcs8`). Pin through `[workspace.dependencies]` at the **same versions es-runtime uses**.
-  - Flate: the same crate es-runtime's `runtime:archive` uses (check its `Cargo.toml`)
   - Images: `otf-pixels`
 - **Read everything, emit the modern subset.**
   - Read: PDF 1.0–2.0, encryption R2–R6 (including RC4).
@@ -145,7 +144,7 @@ Each phase ends with the acceptance criteria met, `cargo test` and clippy clean,
 ### Phase 3: Content and text (`content`, `font`, `text`)
 - Content-stream parser and interpreter with the full graphics and text state, inline images, Form XObjects, Type3 glyph procedures, marked content.
 - Fonts:
-  - Type1 (own parser), CFF/TrueType/OpenType through `skrifa`, Type3
+  - Type1 (own parser), CFF/TrueType/OpenType cmaps through `otf-fonts-core`, Type3
   - standard-14 fonts via metrics tables (AFM data embedded)
   - encodings: predefined, Differences, built-in
   - CID fonts: CMaps (predefined and embedded), ToUnicode, CIDToGIDMap
@@ -203,13 +202,15 @@ The signer is a trait (`sign(digest) -> signature`) so keys can live in the runt
 - Our signatures validate in Acrobat and EU DSS at each PAdES level.
 
 ### Phase 6: Generation (`write`)
-- High-level API: pages, paths, fills and strokes, colours (RGB, CMYK, ICC, spot), gradients, patterns, transparency groups, images, text, links, outlines, metadata.
-- Text: `harfrust` shaping (Indic first-class), bidirectional text, font fallback list, font subsetting (TrueType/CFF, our own subsetter), ToUnicode generation so extraction round-trips.
+Drawing is described by 2D-Engine scenes; this project writes the PDF (D35). It owns no shape, paint or colour model of its own.
+- Page writer: content operators and resources (fonts, images, ExtGState), on the existing content-stream writer. Also used by form and signature appearances (Phases 4 and 5).
+- Text: glyph runs shaped and laid out by `otf-fonts`; fonts subset by `otf-fonts` and embedded as Type0 (`FontFile2`, or `FontFile3`/`OpenType`) with `W`, `ToUnicode`, and `/ActualText` where glyphs and text are not one-to-one, so extraction round-trips.
+- Scene → PDF: walk a 2D-Engine scene at its vector seam (curves kept) and emit pages through the page writer, rasterizing through the engine only what PDF cannot express.
+- Document features a scene does not carry: pages and boxes, links, outlines, metadata, attachments; later tags (Phase 7).
 - Images: decode and re-encode through `otf-pixels`; JPEG passes through untouched.
-- Stable interface for the JSX layout project (it does layout; `write` emits).
 - **Accept:**
-  - Generated Indic and CJK text renders correctly in pdf.js and Acrobat.
-  - Extracting text from generated files (using Phase 3) gives back the source text exactly.
+  - A Tamil + English invoice passes `qpdf --check`, renders in poppler and pdf.js, and its text extracts back exactly through `pdftotext` and our extractor; likewise Devanagari, Arabic and CJK samples.
+  - The same input builds byte-identical files.
 
 ### Phase 7: Conformance (`conform`)
 - Tagged PDF: structure tree read and write; generation can emit tags.
@@ -266,7 +267,7 @@ The signer is a trait (`sign(digest) -> signature`) so keys can live in the runt
 
 ## 8. Rules for the coding agent
 
-- Work one phase at a time, in order. Do not start the next phase until the current phase's acceptance criteria pass.
+- Work one phase at a time, in order (Phase 6 may come before Phases 4 and 5, D35). Do not start the next phase until the current phase's acceptance criteria pass.
 - Any new external crate, `unsafe`, or deviation from this plan: add a `DECISIONS.md` entry first, then stop and ask.
 - Keep the public API in the `otf-pdf` facade; internal crates can change freely.
 - At the end of each phase, update `DECISIONS.md` and keep the public API embeddable (see docs/EMBEDDING.md).
