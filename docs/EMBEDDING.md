@@ -130,4 +130,4 @@ deterministic `Entropy` (in tests) so does encryption.
 ## Build
 
 The facade forbids `unsafe` and depends only on the allowlisted crates in
-`Cargo.toml` (DECISIONS.md D2). MSRV is 1.88.
+`Cargo.toml` (DECISIONS.md D2). MSRV is 1.98.1 (DECISIONS.md D36).

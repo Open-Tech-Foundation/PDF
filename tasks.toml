@@ -36,7 +36,7 @@ env = { RUSTDOCFLAGS = "-D warnings" }
 # The declared `rust-version` is a promise about consuming the library, so it
 # is checked without dev-dependencies.
 [tasks.msrv]
-run = "rustup toolchain install 1.88 --profile minimal && cargo +1.88 check --workspace"
+run = "rustup toolchain install 1.98.1 --profile minimal && cargo +1.98.1 check --workspace"
 
 # The committed malformed corpus must match what its generator produces, so a
 # hand edit cannot drift from the script that documents each file.

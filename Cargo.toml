@@ -24,9 +24,9 @@ exclude = ["fuzz"]
 [workspace.package]
 version = "0.2.0"
 edition = "2024"
-# The highest `rust-version` in the allowlisted set below (sha2 0.11.1), and at
-# or below es-runtime's own MSRV so it can always consume us (DECISIONS.md D15).
-rust-version = "1.88"
+# One Rust version across the ecosystem's projects: the toolchain es-runtime,
+# the last consumer, pins and builds with (DECISIONS.md D36).
+rust-version = "1.98.1"
 license = "Apache-2.0"
 repository = "https://github.com/Open-Tech-Foundation/PDF"
 authors = ["Open Tech Foundation <https://opentechf.org> and its contributors"]

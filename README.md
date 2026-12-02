@@ -77,7 +77,7 @@ PDF/A. See the [plan](https://github.com/Open-Tech-Foundation/PDF/blob/main/docs
 otf-pdf = "0.1"
 ```
 
-Rust 1.88 or later. The `otf-pdf-cli` crate in the repository is a
+Rust 1.98.1 or later. The `otf-pdf-cli` crate in the repository is a
 development tool (`otf-pdf info|pages|text|save|merge|sanitize …`), not
 published.
 

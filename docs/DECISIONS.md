@@ -59,7 +59,7 @@ Every other allowlisted crate is pinned to exactly es-runtime's version (D3). Fl
 `otf-pixels` is consumed as the published crate (0.5.0), not as a path or git dependency, so CI needs no second checkout and releases stay reproducible.
 
 ## D15: Toolchain, MSRV and CI
-- Edition 2024; `rust-version` 1.88, the highest MSRV in the allowlisted set (`sha2` 0.11.1). It must stay at or below es-runtime's MSRV.
+- Edition 2024; `rust-version` 1.88, the highest MSRV in the allowlisted set (`sha2` 0.11.1). It must stay at or below es-runtime's MSRV. (Superseded by D36: 1.98.1.)
 - Every CI command is a `tsr` task in `tasks.toml`, as in Pixels and es-runtime; GitHub Actions only installs tools and calls tasks.
 - Workspace lints: `unsafe_code = "forbid"`, `missing_docs = "deny"`, and clippy `unwrap_used`, `expect_used`, `panic` denied (`indexing_slicing` warned, which `-D warnings` makes binding). Tests are exempt through `clippy.toml`.
 
@@ -172,3 +172,5 @@ Amends D2. The ecosystem's font project, `otf-fonts`, is the only project that d
 ## D35: Creation draws with 2D-Engine and writes here
 Amends PLAN Phase 6. 2D-Engine stays generic: it owns the scene (paths, paints, strokes, transforms, clips, layers, glyph runs) and rasterization, and knows no file formats. Output formats live in the projects that own them, as readers already do (2D-Engine D-60): this project turns scenes into PDF, the SVG project into SVG. So this project defines no shape, paint or colour API; it provides a page writer (operators and resources, also used for form and signature appearances), font embedding through `otf-fonts`, scene → PDF, and the document-level features a scene does not carry (pages, links, outlines, metadata, attachments, tags). Phase 6 may run before Phases 4 and 5, since forms and signature appearances reuse the page writer.
 
+## D36: One Rust version across the ecosystem
+Amends D15. Every project in the ecosystem (PDF, Fonts, Compress, Pixels, 2D-Engine, ES-Runtime) declares the same `rust-version`: 1.98.1, the toolchain es-runtime pins. All consumers of these crates are our own projects, so there is no older toolchain to keep supporting, and one version means no project can break another's MSRV build. The version is raised together across projects; es-runtime moves first or in the same round, because its MSRV build compiles every library it uses. The `msrv` task checks the workspace on exactly this version.

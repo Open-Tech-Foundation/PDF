@@ -28,6 +28,8 @@ versioning: [SemVer](https://semver.org/).
   now load (the first font is used).
 - `skrifa`, `read-fonts`, `harfrust` and `flate2` are no longer
   dependencies; `otf-compress` and `otf-fonts-core` are (D33, D34).
+- The minimum supported Rust version is 1.98.1, the same across the
+  ecosystem's projects (D36).
 
 ## [0.2.0] - 2026-11-03
 
