@@ -48,7 +48,9 @@ pub mod content {
 /// are built with the version the writer reads.
 #[cfg(feature = "write")]
 pub mod write {
-    pub use otf_pdf_write::{Error, PdfWriter, Result, color, geom, pixels, scene};
+    pub use otf_pdf_write::{
+        Bookmark, Error, PdfWriter, Result, Target, color, geom, pixels, scene,
+    };
 }
 pub use otf_pdf_syntax::crypt::{Authentication, CryptMethod, SecurityHandler};
 pub use otf_pdf_syntax::serialize::{to_bytes, write_object};

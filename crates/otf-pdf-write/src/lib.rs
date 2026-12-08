@@ -29,13 +29,16 @@
 //! Fonts are subset and embedded when the document is finished. Gradients
 //! become shading patterns (D39). Images come from the caller's registry
 //! through [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`]
-//! (D40). What this version cannot write, such as image paints on strokes,
+//! (D40). Links and bookmarks are added with [`PdfWriter::add_link`] and
+//! [`PdfWriter::set_bookmarks`] (D41); document info is set on the finished
+//! [`Document`] with `set_info`. What this version cannot write, such as image paints on strokes,
 //! is refused with [`Error::Unsupported`] rather than drawn wrong.
 
 mod content;
 mod fonts;
 mod gradient;
 mod images;
+mod links;
 mod page;
 mod resources;
 
@@ -53,6 +56,8 @@ use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
 use crate::content::Content;
 use crate::fonts::FontEntry;
 use crate::images::ImageEntry;
+pub use crate::links::{Bookmark, Target};
+use crate::links::{Link, PageSpace};
 use crate::resources::Resources;
 
 /// The 2D-Engine colour types scenes are painted with, re-exported so that a
@@ -85,6 +90,10 @@ pub enum Error {
     InvalidPageSize,
     /// An image could not be read or decoded.
     Image(otf_pixels::PixelsError),
+    /// A link or bookmark names a page the document does not have.
+    InvalidPage(usize),
+    /// A link's area or point is not finite, or the area is empty.
+    InvalidLink(&'static str),
     /// An image draw or paint uses an image that was not given to
     /// [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`].
     MissingImage(ImageRef),
@@ -104,6 +113,8 @@ impl fmt::Display for Error {
             Error::MissingFont(font) => write!(f, "font {} was not added", font.index()),
             Error::InvalidPageSize => write!(f, "the page size must be positive and finite"),
             Error::Image(e) => write!(f, "image: {e}"),
+            Error::InvalidPage(page) => write!(f, "there is no page {page}"),
+            Error::InvalidLink(why) => f.write_str(why),
             Error::MissingImage(image) => write!(f, "image {} was not added", image.index()),
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
@@ -162,6 +173,8 @@ struct PageRecord {
     content: usize,
     /// Width and height in points.
     size: (f64, f64),
+    /// How its scene units map to it, for links and bookmarks.
+    space: PageSpace,
 }
 
 /// Writes scenes as the pages of a new PDF.
@@ -174,6 +187,8 @@ struct PageRecord {
 pub struct PdfWriter {
     fonts: BTreeMap<FontRef, FontEntry>,
     images: BTreeMap<ImageRef, ImageEntry>,
+    links: Vec<Link>,
+    bookmarks: Vec<Bookmark>,
     /// Page and form content, in the order they were written.
     streams: Vec<Content>,
     pages: Vec<PageRecord>,
@@ -217,6 +232,26 @@ impl PdfWriter {
         Ok(())
     }
 
+    /// Makes `area` of page `page` (0-based, already added) a link to
+    /// `target`. The area is in that page's scene units, as its scene was
+    /// drawn: origin at the top-left, y down. The link has no border; the
+    /// page draws what it looks like.
+    pub fn add_link(&mut self, page: usize, area: Rect, target: Target) -> Result<()> {
+        if page >= self.pages.len() {
+            return Err(Error::InvalidPage(page));
+        }
+        links::check_area(area)?;
+        self.links.push(Link { page, area, target });
+        Ok(())
+    }
+
+    /// Sets the document's bookmarks (its outline), replacing any set
+    /// before. Pages they go to are checked when the document is finished,
+    /// so bookmarks may name pages not added yet.
+    pub fn set_bookmarks(&mut self, bookmarks: Vec<Bookmark>) {
+        self.bookmarks = bookmarks;
+    }
+
     /// How many pages have been added.
     pub fn page_count(&self) -> usize {
         self.pages.len()
@@ -257,6 +292,7 @@ impl PdfWriter {
         self.pages.push(PageRecord {
             content,
             size: (width * scale, height * scale),
+            space: PageSpace { scale, height },
         });
         Ok(())
     }
@@ -367,7 +403,37 @@ impl PdfWriter {
             dict.insert("Contents", contents);
             pages.push(dict);
         }
-        doc.add_pages(pages)?;
+        let ids = doc.add_pages(pages)?;
+
+        // Links and bookmarks need the page objects, which exist only now.
+        let spaces: Vec<PageSpace> = self.pages.iter().map(|p| p.space).collect();
+        let mut annots: Vec<Vec<Object>> = vec![Vec::new(); ids.len()];
+        for link in &self.links {
+            let (Some(&page), Some(space), Some(list)) = (
+                ids.get(link.page),
+                spaces.get(link.page),
+                annots.get_mut(link.page),
+            ) else {
+                return Err(Error::InvalidPage(link.page));
+            };
+            let target = links::resolve(&link.target, &ids, &spaces)?;
+            let annot = links::annotation(page, space.rect(link.area), target);
+            list.push(Object::Ref(doc.store_mut().add(Object::Dict(annot))?));
+        }
+        for (id, list) in ids.iter().zip(annots) {
+            if list.is_empty() {
+                continue;
+            }
+            let Object::Dict(mut dict) = (*doc.store().get(*id)?).clone() else {
+                return Err(Error::Unsupported("a page that is not a dictionary"));
+            };
+            dict.insert("Annots", list);
+            doc.store_mut().set(*id, Object::Dict(dict));
+        }
+        if !self.bookmarks.is_empty() {
+            let items = links::outline(&self.bookmarks, &ids, &spaces)?;
+            doc.set_outlines(&items)?;
+        }
         Ok(doc)
     }
 }

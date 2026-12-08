@@ -152,6 +152,27 @@ Not yet: image paints on strokes and text, and variable-font coordinates, which 
 `Error::Unsupported`. `Document::add_page` and `add_pages` add pages you
 build yourself.
 
+Links and bookmarks are given in a page's scene units and resolved when the
+document is finished:
+
+```rust
+use otf_pdf::write::{Bookmark, Target, geom::{Point, Rect}};
+
+writer.add_link(0, Rect::new(20.0, 10.0, 70.0, 18.0), Target::uri("https://example.com"))?;
+writer.add_link(0, area, Target::page_at(3, Point::new(0.0, 40.0)))?; // page 4, 40 units down
+writer.set_bookmarks(vec![
+    Bookmark::new("Summary", Target::page(0)),
+    Bookmark::new("Details", Target::page(1))
+        .with_children(vec![Bookmark::new("Totals", Target::page_at(2, Point::new(0.0, 120.0)))]),
+]);
+let mut doc = writer.finish()?;
+doc.set_info(&Info { title: Some("Invoice 1042".into()), ..Info::default() })?;
+```
+
+A link has no border: the page draws what it looks like. Document info goes
+on the finished `Document` with `set_info`, which also writes the XMP
+metadata.
+
 ## Lower levels
 
 | Module | For |

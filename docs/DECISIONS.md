@@ -218,3 +218,11 @@ Images reach the writer like fonts: the caller gives each `ImageRef` its image, 
 - **Embedded once**, at `finish`, and only images a page drew. Rows are the image's stored rows: orientation is the caller's to apply (`Image::orient`).
 - Checked by rendering with poppler: orientation by quadrant, alpha, a JPEG's bytes kept and its colour shown, clipping by a paint, layers.
 
+## D41: Links and bookmarks
+The scene stays pure drawing (D35): links and bookmarks are given to the writer, not carried in scenes. `PdfWriter::add_link(page, area, target)` makes an area of an added page a link; `set_bookmarks` sets the outline. Both are in the page's scene units, as it was drawn (origin top-left, y down), and name pages by index.
+- **Resolved at `finish`**, when page objects exist: a link becomes a `/Link` annotation on its page with `/Border [0 0 0]`, since the page draws what the link looks like; a bookmark becomes an outline item through the document's `set_outlines`, which already writes the tree. Pages are checked then, so bookmarks may name pages added later; a page that never comes is `Error::InvalidPage`.
+- **Targets.** A URI is a `/URI` action, percent-encoded to ASCII as PDF URIs are. A page is a `/Dest`: `/XYZ` at a point (top-left of the window, zoom unchanged) or `/Fit` for the whole page.
+- **Areas** are axis-aligned rectangles; an empty or non-finite one is `Error::InvalidLink`. Rotated areas (`/QuadPoints`) can come later.
+- **Document info** needs nothing new: `Document::set_info` on the finished document writes the Info dictionary and XMP.
+- If an HTML/CSS layout project later wants links to follow content, a link target on 2D-Engine content tags is the way, read by the writer as these are; not needed until then.
+

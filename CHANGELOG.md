@@ -24,7 +24,10 @@ versioning: [SemVer](https://semver.org/).
   shading patterns, with a soft mask where their alpha varies (D39), on
   fills, strokes and text. Images, from `add_image` (an `otf-pixels` image)
   or `add_encoded_image` (a file; JPEGs embedded as they are), are drawn
-  or used as fill paints, with alpha as a soft mask (D40). Image paints on
+  or used as fill paints, with alpha as a soft mask (D40). Links
+  (`add_link`: URIs and pages) and bookmarks (`set_bookmarks`), given in
+  scene units and resolved when the document is finished (D41). Image
+  paints on
   strokes and text, and variable-font coordinates, return
   `Error::Unsupported`.
 - **otf-pdf:** The `write` module (feature `write`, on by default), with
