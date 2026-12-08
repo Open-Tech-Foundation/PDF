@@ -16,7 +16,7 @@ Consumers:
 - **External dependency allowlist.** Anything else needs a new entry in `DECISIONS.md` first.
   - Fonts: `otf-fonts` crates (load, shape, lay out, subset); never Fontations or HarfRust directly (D34)
   - Compression: `otf-compress` (D33)
-  - Crypto: RustCrypto crates (`aes`, `cbc`, `rc4`, `md-5`, `sha1`, `sha2`, `sha3`, `rsa`, `p256`/`p384`/`p521`, `ed25519-dalek`, `der`, `x509-cert`, `cms`, `spki`, `pkcs8`). Pin through `[workspace.dependencies]` at the **same versions es-runtime uses**.
+  - Crypto: RustCrypto crates (`aes`, `cbc`, `rc4`, `md-5`, `sha1`, `sha2`, `sha3`, `rsa`, `p256`/`p384`/`p521`, `ed25519-dalek`, `der`, `x509-cert`, `cms`, `spki`, `pkcs8`). Pin through `[workspace.dependencies]` at the **same versions es-runtime uses**, declared there when a crate first uses one (the signature crates wait for Phase 5; their versions are noted in `Cargo.toml`).
   - Images: `otf-pixels`
 - **Read everything, emit the modern subset.**
   - Read: PDF 1.0–2.0, encryption R2–R6 (including RC4).

@@ -64,27 +64,20 @@ otf-2d-engine-color = "0.1.0"
 otf-2d-engine-scene = "0.1.0"
 
 # Crypto (RustCrypto). Same versions as es-runtime's workspace (D3): the
-# `cipher` 0.4 generation for block/stream ciphers, `digest` 0.11 for hashes,
-# and the `digest` 0.10 / `der` 0.7 generation for the public-key and PKI side.
+# `cipher` 0.4 generation for block/stream ciphers and `digest` 0.11 for
+# hashes.
 aes = "0.8.4"
 cbc = "0.1.2"
 md-5 = "0.11.0"
-sha1 = "0.11.0"
 sha2 = "0.11.0"
-sha3 = "0.11.0"
-rsa = { version = "0.9.10", default-features = false }
-p256 = { version = "0.13.2", default-features = false }
-p384 = { version = "0.13.1", default-features = false }
-p521 = { version = "0.13.3", default-features = false }
-ed25519-dalek = { version = "3.0.0", default-features = false }
-der = "0.7.10"
-spki = "0.7.3"
-pkcs8 = "0.10.2"
 # Not used by es-runtime; pinned to the generation above so no second `cipher`
-# or `der` enters the tree (D13).
+# enters the tree (D13).
 rc4 = "0.1.0"
-x509-cert = "0.2.5"
-cms = "0.2.3"
+# Signatures (Phase 5) add the public-key and PKI side, the `digest` 0.10 /
+# `der` 0.7 generation es-runtime uses, when a crate first needs them:
+# sha1 0.11.0, sha3 0.11.0, rsa 0.9.10, p256 0.13.2, p384 0.13.1, p521 0.13.3
+# and ed25519-dalek 3.0.0 (default features off), der 0.7.10, spki 0.7.3,
+# pkcs8 0.10.2, x509-cert 0.2.5, cms 0.2.3.
 
 # Compression, from the ecosystem's compression project (D33): Flate, LZW,
 # RunLength and Brotli filters, and Flate on save. Formats are chosen by the

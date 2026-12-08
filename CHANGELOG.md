@@ -61,6 +61,9 @@ versioning: [SemVer](https://semver.org/).
   `otf-fonts-core` instead of `skrifa` (D34). Fonts in a `.ttc` collection
   now load (the first font is used).
 - `otf-fonts-*` 0.2 and `otf-pixels` 0.7.
+- The workspace no longer declares the 12 signature-phase crypto crates
+  (`rsa`, `p256`, `x509-cert`, `cms`, …) that no crate uses yet; Phase 5 adds
+  them back at the versions noted in `Cargo.toml`.
 - `skrifa`, `read-fonts`, `harfrust` and `flate2` are no longer
   dependencies; `otf-compress` and `otf-fonts-core` are (D33, D34).
 - The minimum supported Rust version is 1.98.1, the same across the
