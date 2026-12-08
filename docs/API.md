@@ -54,7 +54,8 @@ for line in &page.lines {                   // TextLine { text, bbox, chars }
 
 Coordinates are in the displayed page (crop box origin, `/Rotate` applied,
 y up, points). Reading order follows the content stream, like
-`pdftotext -raw`. Annotation appearances (filled form fields) are included;
+`pdftotext -raw`; lines with right-to-left text (Arabic, Hebrew) are
+reordered into logical order with the Unicode bidi algorithm. Annotation appearances (filled form fields) are included;
 clipped and hidden text is not. A page whose content exceeds a `Limits` bound
 fails with `Error::Limit` instead of reading as empty.
 

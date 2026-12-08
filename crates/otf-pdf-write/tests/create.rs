@@ -229,30 +229,94 @@ fn output_is_deterministic() {
     assert_eq!(invoice(), invoice());
 }
 
-#[test]
-fn arabic_extracts_in_logical_order() {
+/// A one-page PDF of `text` set with `stack`, 14 pt, on a 400 × 200 page.
+fn one_line(text: &str, stack: &[usize]) -> Vec<u8> {
     let fonts = bundled();
-    let text = "مرحبا بالعالم";
     let mut scene = Scene::with_unit(SceneUnit::Point);
     let mut b = SceneBuilder::new(&mut scene);
     draw_text(
         &mut b,
         &fonts,
-        &[ARABIC],
+        stack,
         text,
         14.0,
-        300.0,
-        (40.0, 60.0),
+        360.0,
+        (20.0, 60.0),
         &Paint::hex(0x000000ff),
     );
     b.finish().unwrap();
     let mut w = writer(&fonts);
     w.add_scene(&scene, Size::new(400.0, 200.0)).unwrap();
-    let bytes = save(w);
-    // The run is written with its logical text as `/ActualText`. poppler
-    // reorders right-to-left text it assumes is in visual order, and so
-    // reverses it; see DECISIONS.md D37.
-    assert_eq!(no_space(&extracted(&bytes)), no_space(text));
+    save(w)
+}
+
+#[test]
+fn arabic_extracts_in_logical_order() {
+    // Drawn in visual order with ToUnicode per glyph; both extractors
+    // reorder it with the bidi algorithm.
+    for (name, text, stack) in [
+        ("arabic.pdf", "مرحبا بالعالم", &[ARABIC][..]),
+        (
+            "arabic-digits.pdf",
+            "المجموع 42 دينار",
+            &[ARABIC, LATIN][..],
+        ),
+        (
+            "arabic-latin.pdf",
+            "Order رقم الطلب confirmed",
+            &[LATIN, ARABIC][..],
+        ),
+    ] {
+        let bytes = one_line(text, stack);
+        assert_eq!(extracted(&bytes).trim(), text, "{name}: ours");
+        if let Some(out) = pdftotext(&bytes, name) {
+            // poppler marks right-to-left lines with embedding controls.
+            let out: String = out
+                .chars()
+                .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
+                .collect();
+            // poppler also places the spaces around numbers in a
+            // right-to-left line by rules of its own; the letters and their
+            // order must match.
+            assert_eq!(no_space(&out), no_space(text), "{name}: pdftotext");
+        }
+    }
+}
+
+#[test]
+fn right_to_left_runs_are_drawn_left_to_right() {
+    let bytes = one_line("مرحبا بالعالم", &[ARABIC]);
+    let ops = content(&bytes);
+    // No whole-run replacement: single clusters at most.
+    assert!(!ops.contains("ActualText <feff0645063106"), "{ops}");
+}
+
+#[test]
+fn marks_carry_no_text_and_follow_their_base() {
+    // Vowel marks (kasra, sukun) cluster with their letters; the dots of
+    // ن and ي are separate glyphs in Noto Sans Arabic.
+    for text in ["بِسْمِ", "دينار"] {
+        let bytes = one_line(text, &[ARABIC]);
+        assert_eq!(extracted(&bytes).trim(), text);
+        // The kasra is in the font's cmap: it is drawn with an empty
+        // replacement, not left to the cmap fallback.
+        if text == "بِسْمِ" {
+            assert!(
+                content(&bytes).contains("/ActualText <>")
+                    || content(&bytes).contains("/ActualText ()")
+            );
+        }
+    }
+    // poppler reverses the letters inside a multi-letter unit of a
+    // right-to-left line (here a letter and its vowel sign), so only the
+    // dotted letters are compared through it (D37).
+    if let Some(out) = pdftotext(&one_line("دينار", &[ARABIC]), "marks.pdf") {
+        let out: String = out
+            .chars()
+            .filter(|c| !matches!(c, '\u{202a}'..='\u{202e}'))
+            .collect();
+        assert_eq!(no_space(&out), "دينار");
+    }
 }
 
 #[test]

@@ -6,10 +6,16 @@
 //! * Reading order is the content stream's, with glyphs that continue the
 //!   same baseline joined into one line and gaps wider than a fifth of the
 //!   font size read as spaces (like `pdftotext -raw`).
+//! * A line with right-to-left text is drawn in visual order; it is put
+//!   back into logical order with the Unicode bidi algorithm (UAX #9, from
+//!   `otf-fonts`), its direction taken from the script most of its letters
+//!   are in. A character or `/ActualText` replacement is kept whole.
 //! * `/ActualText` replaces the glyphs it covers; invisible text (rendering
 //!   mode 3, as in OCR layers) is included.
 #![forbid(unsafe_code)]
 
+use otf_fonts_shape::Direction;
+use otf_fonts_shape::bidi::{BidiParagraphs, visual_order};
 use otf_pdf_content::{Device, Glyph, GraphicsState, run_page};
 use otf_pdf_doc::{Document, Page, Rect, decode_text_string};
 use otf_pdf_font::FontCache;
@@ -50,7 +56,8 @@ pub struct TextLine {
     pub text: String,
     /// The line's bounding box.
     pub bbox: Rect,
-    /// The characters, in order.
+    /// The characters, in logical (reading) order: for right-to-left text
+    /// that is not the order they are drawn in.
     pub chars: Vec<TextChar>,
 }
 
@@ -218,11 +225,22 @@ impl Device for Collector {
         let origin = self.display.point(glyph.origin);
         let end = self.display.point(glyph.end);
         // Inside /ActualText: the first glyph carries the replacement, the
-        // rest only extend it.
+        // rest only extend it. A glyph with no advance (a combining mark,
+        // often drawn off the baseline and, in right-to-left text, before
+        // its base) does not set the extent while another glyph can.
         if let Some(Some((text, emitted))) = self.marked.iter_mut().rev().find(|m| m.is_some()) {
+            // An empty replacement: the glyphs stand for no text.
+            if text.is_empty() {
+                return;
+            }
             if *emitted {
                 if let Some(last) = self.chars.last_mut() {
-                    last.end = end;
+                    if no_extent(last.origin, last.end) {
+                        last.origin = origin;
+                        last.end = end;
+                    } else if !no_extent(origin, end) {
+                        last.end = end;
+                    }
                 }
                 return;
             }
@@ -305,6 +323,11 @@ fn bounds<'c>(chars: impl Iterator<Item = &'c TextChar>) -> Rect {
     r
 }
 
+/// Whether a glyph from `origin` to `end` has no advance.
+fn no_extent(origin: (f64, f64), end: (f64, f64)) -> bool {
+    (end.0 - origin.0).abs() < 1e-9 && (end.1 - origin.1).abs() < 1e-9
+}
+
 /// The unit baseline direction of a character (right if it has no extent).
 fn direction(c: &TextChar) -> (f64, f64) {
     let (dx, dy) = (c.end.0 - c.origin.0, c.end.1 - c.origin.1);
@@ -327,12 +350,13 @@ fn build_lines(chars: Vec<TextChar>) -> Vec<TextLine> {
     let mut dir = (1.0, 0.0);
 
     let finish = |current: &mut Vec<TextChar>, text: &mut String, lines: &mut Vec<TextLine>| {
-        let t = text.trim_end().to_owned();
-        if !current.is_empty() && !t.is_empty() {
+        if !current.is_empty() && !text.trim_end().is_empty() {
+            let chars = logical_order(std::mem::take(current));
+            let t: String = chars.iter().map(|c| c.text.as_str()).collect();
             lines.push(TextLine {
-                text: t,
-                bbox: bounds(current.iter()),
-                chars: std::mem::take(current),
+                text: t.trim_end().to_owned(),
+                bbox: bounds(chars.iter()),
+                chars,
             });
         }
         current.clear();
@@ -373,6 +397,76 @@ fn build_lines(chars: Vec<TextChar>) -> Vec<TextLine> {
     }
     finish(&mut current, &mut text, &mut lines);
     lines
+}
+
+/// Whether `c` may be right-to-left: in a block of right-to-left scripts
+/// (Hebrew to NKo and Samaritan to Arabic Extended, their presentation
+/// forms, and the supplementary right-to-left blocks). A quick filter; the
+/// bidi algorithm decides.
+fn may_be_rtl(c: char) -> bool {
+    matches!(c,
+        '\u{0590}'..='\u{08ff}'
+        | '\u{fb1d}'..='\u{fdff}'
+        | '\u{fe70}'..='\u{feff}'
+        | '\u{10800}'..='\u{10fff}'
+        | '\u{1e800}'..='\u{1efff}')
+}
+
+/// Puts a line's characters, given in visual (drawn) order, into logical
+/// order. Each character is one unit, kept whole, at the bidi level of its
+/// first letter; rule L2 applied to the visual sequence gives back the
+/// logical one. The line is right to left when more of its letters are
+/// right-to-left than left-to-right. A line with no right-to-left text is
+/// returned as it is.
+fn logical_order(chars: Vec<TextChar>) -> Vec<TextChar> {
+    if !chars.iter().any(|c| c.text.chars().any(may_be_rtl)) {
+        return chars;
+    }
+    // The line as one paragraph: separators inside a unit (an /ActualText
+    // can hold any text) become spaces of the same length, so byte offsets
+    // still match.
+    let mut text = String::new();
+    let mut starts = Vec::with_capacity(chars.len());
+    for c in &chars {
+        starts.push(text.len());
+        for ch in c.text.chars() {
+            if matches!(
+                ch,
+                '\n' | '\r' | '\u{1c}'..='\u{1e}' | '\u{85}' | '\u{2029}'
+            ) {
+                text.extend(std::iter::repeat_n(' ', ch.len_utf8()));
+            } else {
+                text.push(ch);
+            }
+        }
+    }
+    let levels = |base| BidiParagraphs::new(&text, Some(base)).line_levels(&text, 0..text.len());
+    let ltr_levels = levels(Direction::LeftToRight);
+    let (mut rtl, mut ltr) = (0usize, 0usize);
+    for (i, ch) in text.char_indices() {
+        match ltr_levels.get(i) {
+            Some(l) if l % 2 == 1 && !ch.is_whitespace() => rtl += 1,
+            Some(0) if ch.is_alphabetic() => ltr += 1,
+            _ => {}
+        }
+    }
+    if rtl == 0 {
+        return chars;
+    }
+    let line_levels = if rtl > ltr {
+        levels(Direction::RightToLeft)
+    } else {
+        ltr_levels
+    };
+    let unit_levels: Vec<u8> = starts
+        .iter()
+        .map(|s| line_levels.get(*s).copied().unwrap_or(0))
+        .collect();
+    let mut chars: Vec<Option<TextChar>> = chars.into_iter().map(Some).collect();
+    visual_order(&unit_levels)
+        .into_iter()
+        .filter_map(|i| chars.get_mut(i).and_then(Option::take))
+        .collect()
 }
 
 #[cfg(test)]
@@ -418,6 +512,80 @@ mod tests {
         let page = PageText { lines };
         assert_eq!(page.text(), "Hi yo\nN o\n");
         assert_eq!(page.words().len(), 4);
+    }
+
+    /// Characters drawn left to right, one per character of `visual`, each
+    /// 5 wide, spaces as glyphs.
+    fn drawn(visual: &str) -> Vec<TextChar> {
+        visual
+            .chars()
+            .enumerate()
+            .map(|(i, c)| ch(&c.to_string(), 5.0 * i as f64, 100.0, 5.0))
+            .collect()
+    }
+
+    fn line(chars: Vec<TextChar>) -> String {
+        let lines = build_lines(chars);
+        assert_eq!(lines.len(), 1);
+        let line = &lines[0];
+        // The characters are in the order of the text.
+        let joined: String = line.chars.iter().map(|c| c.text.as_str()).collect();
+        assert_eq!(joined.trim_end(), line.text);
+        line.text.clone()
+    }
+
+    #[test]
+    fn right_to_left_lines_read_in_logical_order() {
+        // "مرحبا بالعالم" drawn in visual order: the last word first.
+        let visual: String = "مرحبا بالعالم".chars().rev().collect();
+        assert_eq!(line(drawn(&visual)), "مرحبا بالعالم");
+        // Hebrew.
+        let visual: String = "שלום עולם".chars().rev().collect();
+        assert_eq!(line(drawn(&visual)), "שלום עולם");
+    }
+
+    #[test]
+    fn numbers_in_right_to_left_text_keep_their_order() {
+        // "المجموع 42 دينار": digits stay left to right inside the line.
+        assert_eq!(line(drawn("رانيد 42 عومجملا")), "المجموع 42 دينار");
+    }
+
+    #[test]
+    fn right_to_left_words_in_a_left_to_right_line() {
+        // "Hello שלום world": the Hebrew word is drawn reversed.
+        assert_eq!(line(drawn("Hello םולש world")), "Hello שלום world");
+    }
+
+    #[test]
+    fn a_left_to_right_word_in_a_right_to_left_line() {
+        // "שלום OK עולם", drawn: עולם on the left, then OK, then שלום.
+        assert_eq!(line(drawn("םלוע OK םולש")), "שלום OK עולם");
+    }
+
+    #[test]
+    fn units_stay_whole() {
+        // A lam-alef ligature mapped to two letters, and an /ActualText
+        // replacement already in logical order: neither is reversed inside.
+        let chars = vec![
+            ch("م", 0.0, 100.0, 5.0),
+            ch("عال", 5.0, 100.0, 5.0),
+            ch(" ", 10.0, 100.0, 5.0),
+            ch("لا", 15.0, 100.0, 5.0),
+        ];
+        assert_eq!(line(chars), "لا عالم");
+    }
+
+    #[test]
+    fn left_to_right_lines_are_untouched() {
+        assert_eq!(line(drawn("Invoice 42 — வணக்கம்")), "Invoice 42 — வணக்கம்");
+        // A right-to-left mark alone has no letters to reorder.
+        assert_eq!(line(drawn("a\u{200f}b")), "a\u{200f}b");
+    }
+
+    #[test]
+    fn separators_inside_a_unit_do_not_split_the_paragraph() {
+        let chars = vec![ch("ب\nا", 0.0, 100.0, 5.0), ch("ج", 5.0, 100.0, 5.0)];
+        assert_eq!(line(chars), "جب\nا");
     }
 
     #[test]

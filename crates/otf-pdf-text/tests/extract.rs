@@ -119,3 +119,58 @@ fn rewritten_page_content_drops_text_end_to_end() {
     // The other page, sharing the font, is untouched.
     assert_eq!(ex.page_text(1).unwrap(), "Hello\n");
 }
+
+/// One page drawing `content` with Helvetica whose `A` has no advance (a
+/// stand-in for a combining mark) and whose other capitals are 600 wide.
+fn page_with(content: &str) -> Document {
+    let widths: String = (b'A'..=b'Z')
+        .map(|c| if c == b'A' { "0 " } else { "600 " })
+        .collect();
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 50] \
+         /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >> endobj\n\
+         4 0 obj << /Length {} >> stream\n{content}\nendstream endobj\n\
+         5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica \
+         /FirstChar 65 /LastChar 90 /Widths [{widths}] >> endobj\n",
+        content.len()
+    );
+    Document::open(pdf.into_bytes(), OpenOptions::default()).unwrap()
+}
+
+#[test]
+fn a_mark_drawn_first_in_actual_text_keeps_the_line_whole() {
+    // Q, then a span whose first glyph is a raised zero-width mark (A)
+    // before its base (B), then Z: one line, read as written.
+    let doc = page_with(
+        "BT /F1 12 Tf 10 20 Td (Q) Tj \
+         /Span << /ActualText (xy) >> BDC 1 0 0 1 17.2 23 Tm (A) Tj \
+         1 0 0 1 17.2 20 Tm (B) Tj EMC (Z) Tj ET",
+    );
+    let page = TextExtractor::new(&doc).page(0).unwrap();
+    assert_eq!(page.lines.len(), 1, "{page:?}");
+    assert_eq!(page.lines[0].text, "QxyZ");
+}
+
+#[test]
+fn a_span_of_marks_alone_is_still_read() {
+    let doc = page_with("BT /F1 12 Tf 10 20 Td /Span << /ActualText (m) >> BDC (AA) Tj EMC ET");
+    assert_eq!(TextExtractor::new(&doc).page_text(0).unwrap(), "m\n");
+}
+
+#[test]
+fn an_empty_actual_text_stands_for_nothing() {
+    // Zero-width glyphs inside (marks): no text, and the word stays whole.
+    let doc = page_with(
+        "BT /F1 12 Tf 10 20 Td (QB) Tj /Span << /ActualText () >> BDC (AA) Tj EMC (Z) Tj ET",
+    );
+    let page = TextExtractor::new(&doc).page(0).unwrap();
+    assert_eq!(page.text(), "QBZ\n");
+    assert_eq!(page.words().len(), 1);
+    // Wide glyphs inside leave a gap, read as a space like any other.
+    let doc = page_with(
+        "BT /F1 12 Tf 10 20 Td (QB) Tj /Span << /ActualText () >> BDC (CD) Tj EMC (Z) Tj ET",
+    );
+    assert_eq!(TextExtractor::new(&doc).page_text(0).unwrap(), "QB Z\n");
+}

@@ -14,6 +14,8 @@ otf-pdf-syntax.workspace = true
 otf-pdf-doc.workspace = true
 otf-pdf-content.workspace = true
 otf-pdf-font.workspace = true
+# Bidi (UAX #9) for right-to-left lines.
+otf-fonts-shape.workspace = true
 
 [lints]
 workspace = true

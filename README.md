@@ -46,7 +46,7 @@ std::fs::write("out.pdf", doc.save(&SaveOptions::default())?)?;
 | 🔒 **Encrypt** | AES-256 (R6) with permissions; legacy RC4/AES-128 are read, never written |
 | 🧹 **Sanitize** | Remove JavaScript, launch/submit actions, attachments, XFA and multimedia, and optionally comments, hidden annotations, metadata, thumbnails, hidden layers, invisible text, links and more; basic, privacy and strict profiles |
 | 🖨️ **Create** | Pages from [2D-Engine](https://github.com/Open-Tech-Foundation/2D-Engine) scenes: paths, strokes, RGB/CMYK/spot colours, overprint, transparency layers; text shaped by [otf-fonts](https://github.com/Open-Tech-Foundation/Fonts), subset-embedded, searchable and copyable |
-| 🔤 **Extract text** | Lines and words with positions; Type1, TrueType, Type3 and CID fonts, ToUnicode, CMaps, Adobe CJK collections; form field text |
+| 🔤 **Extract text** | Lines and words with positions; Type1, TrueType, Type3 and CID fonts, ToUnicode, CMaps, Adobe CJK collections; right-to-left text in logical order; form field text |
 
 Not yet: gradients and images in created PDFs, rendering, forms filling,
 signatures, PDF/A. See the [plan](https://github.com/Open-Tech-Foundation/PDF/blob/main/docs/PLAN.md).

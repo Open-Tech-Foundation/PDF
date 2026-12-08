@@ -52,6 +52,7 @@ otf-pdf = { version = "0.2.0", path = "crates/otf-pdf" }
 # carries one `read-fonts`. Each crate picks the `otf-fonts-*` parts it needs.
 otf-fonts-core = "0.1.0"
 otf-fonts-subset = "0.1.0"
+otf-fonts-shape = "0.1.0"
 # Tests only: shaping and layout to build text, and fonts to build it with.
 otf-fonts = "0.1.0"
 otf-fonts-bundled = "0.1.0"

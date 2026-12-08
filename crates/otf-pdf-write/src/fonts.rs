@@ -2,8 +2,9 @@
 //! `otf-fonts` to the glyphs used and written as a Type0 font with
 //! `Identity-H` encoding, so content strings are two-byte glyph IDs.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
+use std::sync::OnceLock;
 
 use otf_2d_engine_scene::FontRef;
 use otf_fonts_core::{Font, GlyphId, Instance, OutlineFormat, PathCommand, Style, Variations};
@@ -24,6 +25,9 @@ pub(crate) struct FontEntry {
     /// The glyphs drawn, with the text each stands for where known.
     pub glyphs: GlyphSet,
     used: bool,
+    /// The glyphs the font's cmap maps a character to, built when first
+    /// asked.
+    encoded: OnceLock<HashSet<u32>>,
 }
 
 impl FontEntry {
@@ -38,7 +42,17 @@ impl FontEntry {
             units_per_em,
             glyphs: GlyphSet::new(),
             used: false,
+            encoded: OnceLock::new(),
         }
+    }
+
+    /// Whether the font's cmap maps some character to `glyph`. Extractors
+    /// fall back to the embedded font's cmap for a glyph `ToUnicode` does
+    /// not cover, so such a glyph has text unless it is given none.
+    pub fn is_encoded(&self, glyph: u16) -> bool {
+        self.encoded
+            .get_or_init(|| self.font.chars().map(|(_, g)| g.0).collect())
+            .contains(&u32::from(glyph))
     }
 
     /// Whether no glyph of this font has been drawn.

@@ -24,7 +24,17 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf:** The `write` module (feature `write`, on by default).
 - **otf-pdf-doc:** `Document::add_page` and `Document::add_pages`.
 
+- **otf-pdf-text:** Right-to-left text (Arabic, Hebrew) is read in logical
+  order: lines are reordered with the Unicode bidi algorithm from
+  `otf-fonts` (D38). An empty `/ActualText` reads as no text.
+
 ### Changed
+- **otf-pdf-write:** Right-to-left runs are drawn in visual order with
+  `ToUnicode` per glyph instead of one `/ActualText` per run, and combining
+  marks are drawn after their base with no text, so poppler reads them in
+  logical order too (D37).
+- **otf-pdf-text:** A combining mark drawn first inside `/ActualText` no
+  longer splits the line.
 - **otf-pdf-syntax:** Flate, raw deflate, LZW and RunLength are decoded by
   `otf-compress` 0.3 instead of `flate2` and our own LZW and RunLength
   decoders (D33). Limits and lenient repair are unchanged, except that a

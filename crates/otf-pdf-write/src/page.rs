@@ -363,8 +363,16 @@ impl<'w> PageWriter<'w> {
                     vec![Object::Name(Name::from("Span")), Object::Dict(props)],
                 );
             }
-            let range = segment.start..segment.end;
-            show(content, font, handle, &glyphs, &ids, range, size, skew);
+            show(
+                content,
+                font,
+                handle,
+                &glyphs,
+                &ids,
+                &segment.glyphs,
+                size,
+                skew,
+            );
             if segment.actual.is_some() {
                 content.op(b"EMC", Vec::new());
             }
@@ -375,26 +383,47 @@ impl<'w> PageWriter<'w> {
     }
 }
 
-/// A stretch of a run's glyphs, and the text it stands for when that has to
-/// be given as `/ActualText`.
+/// Glyphs of a run (indices, in drawing order), and the text they stand for
+/// when that has to be given as `/ActualText`.
 #[derive(Debug, PartialEq)]
 struct Segment {
-    start: usize,
-    end: usize,
+    glyphs: Vec<usize>,
     actual: Option<String>,
 }
 
-/// Decides how each glyph's text reaches the PDF, recording the glyphs as
-/// used. A glyph drawing a cluster alone stands for that cluster's text in
-/// `ToUnicode`, unless the same glyph already stands for other text. Any
-/// other cluster (several glyphs, or a glyph already taken) is wrapped in
-/// `/ActualText`; so is a whole run whose clusters do not increase
-/// (right-to-left), or whose text has no clusters.
+impl Segment {
+    /// Appends `glyphs`, joining the last segment when both are plain, so
+    /// plain glyphs share one `TJ`.
+    fn push(segments: &mut Vec<Segment>, glyphs: Vec<usize>, actual: Option<String>) {
+        if glyphs.is_empty() {
+            return;
+        }
+        match segments.last_mut() {
+            Some(last) if last.actual.is_none() && actual.is_none() => last.glyphs.extend(glyphs),
+            _ => segments.push(Segment { glyphs, actual }),
+        }
+    }
+}
+
+/// Decides how each glyph's text reaches the PDF, and the order glyphs are
+/// drawn in, recording the glyphs as used.
+///
+/// Within a cluster, the glyphs with an advance are its bases and the rest
+/// (combining marks) carry no text and are drawn after them: extractors
+/// place text by where its glyphs start and end, and a mark, often drawn
+/// first in right-to-left order and off the baseline, would misplace it.
+/// Marks the font encodes are wrapped in an empty `/ActualText`.
+/// A cluster with one base gives it the cluster's text in `ToUnicode`,
+/// unless that glyph already stands for other text; any other cluster
+/// wraps its bases in `/ActualText`. Right-to-left runs (clusters
+/// decreasing) are drawn in visual order like any other, and read back in
+/// logical order by extractors' bidi reordering. A run whose text has no
+/// clusters, or whose clusters neither rise nor fall, is wrapped in
+/// `/ActualText` whole.
 fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<Segment> {
     let all = |actual: Option<String>| {
         vec![Segment {
-            start: 0,
-            end: ids.len(),
+            glyphs: (0..ids.len()).collect(),
             actual,
         }]
     };
@@ -407,13 +436,23 @@ fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<S
     let text = source.text;
     let clusters = source.clusters;
     let increasing = clusters.windows(2).all(|w| w.first() <= w.get(1));
-    if clusters.len() != ids.len() || !increasing {
+    let decreasing = clusters.windows(2).all(|w| w.first() >= w.get(1));
+    if clusters.len() != ids.len() || !(increasing || decreasing) {
         for id in ids {
             font.use_glyph(*id, None);
         }
         return all((!text.is_empty()).then(|| text.to_owned()));
     }
 
+    // A cluster's text runs to the next cluster in logical order.
+    let mut offsets: Vec<u32> = clusters.to_vec();
+    offsets.sort_unstable();
+    offsets.dedup();
+    let cluster_end = |offset: u32| {
+        let i = offsets.partition_point(|o| *o <= offset);
+        offsets.get(i).map_or(text.len(), |o| *o as usize)
+    };
+    let id_of = |i: &usize| ids.get(*i).copied().unwrap_or(0);
     let mut segments: Vec<Segment> = Vec::new();
     let mut start = 0;
     while start < ids.len() {
@@ -422,36 +461,40 @@ fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<S
         while clusters.get(end) == Some(&offset) {
             end += 1;
         }
-        let next = clusters.get(end).map_or(text.len(), |o| *o as usize);
-        let cluster = text.get(offset as usize..next).unwrap_or("");
-        let single = end - start == 1;
-        let glyph = ids.get(start).copied().unwrap_or(0);
-        let free =
-            matches!(font.text_of(glyph), None | Some("")) || font.text_of(glyph) == Some(cluster);
-        let actual = if cluster.is_empty() || (single && free) {
-            if let Some(id) = ids.get(start..end) {
-                for id in id {
-                    font.use_glyph(*id, (!cluster.is_empty() && single).then_some(cluster));
-                }
-            }
-            None
-        } else {
-            for id in ids.get(start..end).unwrap_or_default() {
-                font.use_glyph(*id, None);
-            }
-            Some(cluster.to_owned())
-        };
-        match segments.last_mut() {
-            // Plain clusters share one segment, so one `TJ`.
-            Some(last) if last.actual.is_none() && actual.is_none() => last.end = end,
-            _ => segments.push(Segment { start, end, actual }),
+        let cluster = text.get(offset as usize..cluster_end(offset)).unwrap_or("");
+        let (mut bases, mut marks): (Vec<usize>, Vec<usize>) =
+            (start..end).partition(|i| font.advance(id_of(i)) > 0.0);
+        if bases.is_empty() {
+            bases = std::mem::take(&mut marks);
         }
+        for i in &marks {
+            font.use_glyph(id_of(i), None);
+        }
+        let actual = match bases.as_slice() {
+            _ if cluster.is_empty() => None,
+            [base] if matches!(font.text_of(id_of(base)), None | Some("")) => None,
+            [base] if font.text_of(id_of(base)) == Some(cluster) => None,
+            _ => Some(cluster.to_owned()),
+        };
+        for i in &bases {
+            let text = (actual.is_none() && !cluster.is_empty()).then_some(cluster);
+            font.use_glyph(id_of(i), text);
+        }
+        Segment::push(&mut segments, bases, actual);
+        // A mark the font encodes (a vowel sign, say) would get its
+        // character back from the font's cmap; an empty replacement says
+        // it stands for none, its text being in its base's.
+        let (encoded, plain): (Vec<usize>, Vec<usize>) = marks
+            .into_iter()
+            .partition(|i| !cluster.is_empty() && font.is_encoded(id_of(i)));
+        Segment::push(&mut segments, encoded, Some(String::new()));
+        Segment::push(&mut segments, plain, None);
         start = end;
     }
     segments
 }
 
-/// Shows glyphs `range` of a run: a text matrix at the first glyph, then a
+/// Shows glyphs `indices` of a run: a text matrix at the first glyph, then a
 /// `TJ` with adjustments wherever a glyph is not where the previous one's
 /// advance leaves the pen, and a new text matrix where the baseline moves.
 #[allow(clippy::too_many_arguments)]
@@ -461,7 +504,7 @@ fn show(
     handle: FontRef,
     glyphs: &[Glyph],
     ids: &[u16],
-    range: std::ops::Range<usize>,
+    indices: &[usize],
     size: f64,
     skew: f64,
 ) {
@@ -477,7 +520,7 @@ fn show(
             content.glyphs(handle, std::mem::take(array));
         }
     };
-    for i in range {
+    for &i in indices {
         let (Some(glyph), Some(id)) = (glyphs.get(i), ids.get(i)) else {
             continue;
         };
