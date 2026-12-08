@@ -15,6 +15,15 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-syntax:** `filters::flate_encode`, the Flate compression full
   saves use.
 
+- **otf-pdf-write:** New crate: `PdfWriter` writes 2D-Engine scenes as PDF
+  pages (D35, D37). Fills and strokes with curves kept, RGB, CMYK and spot
+  colours, alpha and overprint, clipped and translucent layers, content
+  tags as marked content, and glyph runs as subset Type0 fonts with
+  `ToUnicode` and `/ActualText`, so text extracts as written. Gradients,
+  images and variable-font coordinates return `Error::Unsupported`.
+- **otf-pdf:** The `write` module (feature `write`, on by default).
+- **otf-pdf-doc:** `Document::add_page` and `Document::add_pages`.
+
 ### Changed
 - **otf-pdf-syntax:** Flate, raw deflate, LZW and RunLength are decoded by
   `otf-compress` 0.3 instead of `flate2` and our own LZW and RunLength

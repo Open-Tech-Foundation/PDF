@@ -34,6 +34,11 @@ otf-pdf-text = [
     "**/tests/**",
     "**/benches/**",
 ]
+otf-pdf-write = [
+    "**/*.md",
+    "**/tests/**",
+    "**/benches/**",
+]
 otf-pdf-syntax = [
     "**/*.md",
     "**/tests/**",

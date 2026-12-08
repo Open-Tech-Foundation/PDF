@@ -42,6 +42,14 @@ pub mod content {
     };
     pub use otf_pdf_font::FontCache;
 }
+/// Creating PDFs: write 2D-Engine scenes as pages with
+/// [`PdfWriter`](write::PdfWriter), embedding subset fonts (feature
+/// `write`, on by default). The scene types are re-exported so that pages
+/// are built with the version the writer reads.
+#[cfg(feature = "write")]
+pub mod write {
+    pub use otf_pdf_write::{Error, PdfWriter, Result, color, geom, scene};
+}
 pub use otf_pdf_syntax::crypt::{Authentication, CryptMethod, SecurityHandler};
 pub use otf_pdf_syntax::serialize::{to_bytes, write_object};
 pub use otf_pdf_syntax::xref::XrefEntry;
@@ -94,6 +102,11 @@ mod tests {
         shareable::<Store>();
         shareable::<PageText>();
         shareable::<FontCache>();
+        #[cfg(feature = "write")]
+        {
+            shareable::<write::PdfWriter>();
+            shareable::<write::Error>();
+        }
     }
 
     #[test]

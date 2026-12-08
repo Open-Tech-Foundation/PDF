@@ -17,6 +17,13 @@ otf-pdf-doc.workspace = true
 otf-pdf-content.workspace = true
 otf-pdf-font.workspace = true
 otf-pdf-text.workspace = true
+otf-pdf-write = { workspace = true, optional = true }
+
+[features]
+default = ["write"]
+# Creating PDFs from 2D-Engine scenes (otf-pdf-write), with font embedding
+# through otf-fonts.
+write = ["dep:otf-pdf-write"]
 
 [lints]
 workspace = true

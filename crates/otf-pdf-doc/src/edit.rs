@@ -108,6 +108,35 @@ impl Document {
         Ok(())
     }
 
+    /// Appends `page` (a `/Type /Page` dictionary; `/Parent` is set here) as
+    /// the last page and returns its object id. The page tree is rewritten as
+    /// one flat node, as every page edit does.
+    pub fn add_page(&mut self, page: Dict) -> Result<ObjId> {
+        let ids = self.add_pages(vec![page])?;
+        ids.first()
+            .copied()
+            .ok_or(Error::syntax(0, "no page was added"))
+    }
+
+    /// Appends `pages` in order, rewriting the page tree once, and returns
+    /// their object ids. See [`Document::add_page`].
+    pub fn add_pages(&mut self, pages: Vec<Dict>) -> Result<Vec<ObjId>> {
+        let existing = self.pages()?;
+        let mut all: Vec<(Option<ObjId>, Dict)> = existing
+            .iter()
+            .map(|p| (p.id, standalone_page_dict(p)))
+            .collect();
+        let mut ids = Vec::with_capacity(pages.len());
+        for mut page in pages {
+            let id = self.store_mut().allocate()?;
+            page.insert("Type", Name::from("Page"));
+            all.push((Some(id), page));
+            ids.push(id);
+        }
+        self.write_page_tree(all)?;
+        Ok(ids)
+    }
+
     /// Keeps the pages at `indices` (0-based), in that order. Pages left out
     /// are removed along with outline items and named destinations that
     /// point to them; a page listed twice is duplicated.

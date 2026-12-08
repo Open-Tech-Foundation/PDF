@@ -15,6 +15,7 @@ members = [
     "crates/otf-pdf-content",
     "crates/otf-pdf-font",
     "crates/otf-pdf-text",
+    "crates/otf-pdf-write",
     "crates/otf-pdf",
     "crates/otf-pdf-cli",
 ]
@@ -43,12 +44,23 @@ otf-pdf-doc = { version = "0.2.0", path = "crates/otf-pdf-doc" }
 otf-pdf-content = { version = "0.2.0", path = "crates/otf-pdf-content" }
 otf-pdf-font = { version = "0.2.0", path = "crates/otf-pdf-font" }
 otf-pdf-text = { version = "0.2.0", path = "crates/otf-pdf-text" }
+otf-pdf-write = { version = "0.2.0", path = "crates/otf-pdf-write" }
 otf-pdf = { version = "0.2.0", path = "crates/otf-pdf" }
 
 # Fonts, from the ecosystem's font project (D34): it is the only project that
 # pins Fontations and HarfRust, so a build linking PDF, 2D-Engine and Pixels
 # carries one `read-fonts`. Each crate picks the `otf-fonts-*` parts it needs.
 otf-fonts-core = "0.1.0"
+otf-fonts-subset = "0.1.0"
+# Tests only: shaping and layout to build text, and fonts to build it with.
+otf-fonts = "0.1.0"
+otf-fonts-bundled = "0.1.0"
+
+# Scenes, from the ecosystem's 2D engine (D35): creation writes what they
+# describe. The engine owns drawing; this project owns the PDF.
+otf-2d-engine-geom = "0.1.0"
+otf-2d-engine-color = "0.1.0"
+otf-2d-engine-scene = "0.1.0"
 
 # Crypto (RustCrypto). Same versions as es-runtime's workspace (D3): the
 # `cipher` 0.4 generation for block/stream ciphers, `digest` 0.11 for hashes,

@@ -1,0 +1,328 @@
+//! PDF creation for otf-pdf (PLAN Phase 6, DECISIONS.md D35 and D37).
+//!
+//! Drawing is described by 2D-Engine scenes; this crate writes them as PDF
+//! pages. It owns no shape, paint or colour model of its own: everything a
+//! page shows comes from a [`Scene`], read through 2D-Engine's vector
+//! interface, with curves kept as curves, CMYK and spot colours kept as they
+//! were, and source text carried to the PDF so that it can be searched and
+//! copied.
+//!
+//! ```no_run
+//! # fn main() -> Result<(), Box<dyn std::error::Error>> {
+//! use otf_pdf_write::PdfWriter;
+//! use otf_pdf_write::scene::{FontRef, Scene, SceneUnit};
+//! use otf_pdf_write::geom::Size;
+//!
+//! # let font_bytes: Vec<u8> = Vec::new();
+//! let font = otf_fonts_core::Font::from_bytes(font_bytes.into(), 0)?;
+//! let scene = Scene::with_unit(SceneUnit::Millimeter);
+//! // ... draw into `scene` with a `SceneBuilder`, glyph runs using FontRef(0)
+//!
+//! let mut writer = PdfWriter::new();
+//! writer.add_font(FontRef(0), font);
+//! writer.add_scene(&scene, Size::new(210.0, 297.0))?; // an A4 page
+//! let doc = writer.finish()?;
+//! let bytes = doc.save(&otf_pdf_doc::SaveOptions::default())?;
+//! # Ok(()) }
+//! ```
+//!
+//! Fonts are subset and embedded when the document is finished. Not yet
+//! written: gradients and images, which are refused with
+//! [`Error::Unsupported`] rather than drawn wrong.
+
+mod content;
+mod fonts;
+mod page;
+mod resources;
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use otf_2d_engine_geom::{Rect, Size};
+use otf_2d_engine_scene::{
+    FontRef, ResolveParams, ResolvedScene, Resolver, Scene, SceneUnit, VectorParams,
+};
+use otf_pdf_content::write_content;
+use otf_pdf_doc::Document;
+use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
+
+use crate::content::Content;
+use crate::fonts::FontEntry;
+use crate::resources::Resources;
+
+/// The 2D-Engine colour types scenes are painted with, re-exported so that a
+/// caller uses the same version this crate reads.
+pub use otf_2d_engine_color as color;
+/// The 2D-Engine geometry types scenes are built from.
+pub use otf_2d_engine_geom as geom;
+/// The 2D-Engine scene: build pages with its `SceneBuilder`.
+pub use otf_2d_engine_scene as scene;
+
+/// What can go wrong while writing a PDF.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum Error {
+    /// Building the PDF objects failed.
+    Pdf(otf_pdf_syntax::Error),
+    /// A font could not be read.
+    Font(otf_fonts_core::Error),
+    /// A font could not be subset, or forbids embedding.
+    Subset(otf_fonts_subset::Error),
+    /// The scene is in [`SceneUnit::Logical`] units, so its size on paper is
+    /// unknown. Build it with a physical unit.
+    UnitRequired,
+    /// A glyph run uses a font that was not given to
+    /// [`PdfWriter::add_font`].
+    MissingFont(FontRef),
+    /// The page size is zero, negative or not finite.
+    InvalidPageSize,
+    /// The scene uses something this version cannot write yet.
+    Unsupported(&'static str),
+}
+
+impl fmt::Display for Error {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Error::Pdf(e) => write!(f, "PDF: {e}"),
+            Error::Font(e) => write!(f, "font: {e}"),
+            Error::Subset(e) => write!(f, "font subset: {e}"),
+            Error::UnitRequired => {
+                write!(f, "the scene has no physical unit; PDF pages need one")
+            }
+            Error::MissingFont(font) => write!(f, "font {} was not added", font.index()),
+            Error::InvalidPageSize => write!(f, "the page size must be positive and finite"),
+            Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
+        }
+    }
+}
+
+impl std::error::Error for Error {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        match self {
+            Error::Pdf(e) => Some(e),
+            Error::Font(e) => Some(e),
+            Error::Subset(e) => Some(e),
+            _ => None,
+        }
+    }
+}
+
+impl From<otf_pdf_syntax::Error> for Error {
+    fn from(e: otf_pdf_syntax::Error) -> Self {
+        Error::Pdf(e)
+    }
+}
+
+impl From<otf_fonts_core::Error> for Error {
+    fn from(e: otf_fonts_core::Error) -> Self {
+        Error::Font(e)
+    }
+}
+
+impl From<otf_fonts_subset::Error> for Error {
+    fn from(e: otf_fonts_subset::Error) -> Self {
+        Error::Subset(e)
+    }
+}
+
+impl From<otf_2d_engine_scene::UnitRequired> for Error {
+    fn from(_: otf_2d_engine_scene::UnitRequired) -> Self {
+        Error::UnitRequired
+    }
+}
+
+/// A `Result` with this crate's [`Error`].
+pub type Result<T> = std::result::Result<T, Error>;
+
+/// One page written so far.
+#[derive(Debug)]
+struct PageRecord {
+    /// Index into [`PdfWriter::streams`].
+    content: usize,
+    /// Width and height in points.
+    size: (f64, f64),
+}
+
+/// Writes scenes as the pages of a new PDF.
+///
+/// Add the fonts the scenes' glyph runs name, add one scene per page, then
+/// [`finish`](Self::finish) to get a [`Document`] to save. Nothing is
+/// subset or embedded until then, so a font used on many pages is embedded
+/// once, with just the glyphs drawn.
+#[derive(Debug, Default)]
+pub struct PdfWriter {
+    fonts: BTreeMap<FontRef, FontEntry>,
+    /// Page and form content, in the order they were written.
+    streams: Vec<Content>,
+    pages: Vec<PageRecord>,
+    resources: Resources,
+}
+
+impl PdfWriter {
+    /// A writer with no pages.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The font that glyph runs naming `handle` are drawn with: the same
+    /// handle the caller's font registry gave the scene. Replaces a font
+    /// added before under the same handle.
+    pub fn add_font(&mut self, handle: FontRef, font: otf_fonts_core::Font) {
+        self.fonts.insert(handle, FontEntry::new(font));
+    }
+
+    /// How many pages have been added.
+    pub fn page_count(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// Writes `scene` as a new page of `extent` (width and height, in the
+    /// scene's unit). The scene's origin is the page's top-left corner and
+    /// its y axis points down, as in 2D-Engine.
+    pub fn add_scene(&mut self, scene: &Scene, extent: Size) -> Result<()> {
+        let mut resolver = Resolver::new();
+        let target = Rect::new(0.0, 0.0, extent.width, extent.height);
+        let resolved = resolver.resolve(scene, &ResolveParams::new(target).without_culling());
+        self.add_resolved(&resolved, &VectorParams::new(extent))
+    }
+
+    /// Writes a scene the caller has already resolved as a new page of
+    /// `params.extent`. Resolve without culling
+    /// ([`ResolveParams::without_culling`]) and with a target covering the
+    /// page, or culled draws are missing from it.
+    pub fn add_resolved(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        params: &VectorParams,
+    ) -> Result<()> {
+        let unit = resolved.physical_unit()?;
+        let scale = points_per_unit(unit).ok_or(Error::UnitRequired)?;
+        let (width, height) = (params.extent.width, params.extent.height);
+        if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
+            return Err(Error::InvalidPageSize);
+        }
+        let mut writer = page::PageWriter {
+            fonts: &mut self.fonts,
+            streams: &mut self.streams,
+            resources: &mut self.resources,
+        };
+        let content = writer.write(resolved, scale, height)?;
+        self.pages.push(PageRecord {
+            content,
+            size: (width * scale, height * scale),
+        });
+        Ok(())
+    }
+
+    /// Embeds the fonts and returns the document, ready to save. Its
+    /// metadata, outlines and the like are set on the [`Document`].
+    pub fn finish(mut self) -> Result<Document> {
+        let mut doc = Document::new()?;
+        let store = doc.store_mut();
+
+        // Fonts first: subsetting renumbers glyphs, and the content streams
+        // are rewritten with the new numbers.
+        let mut font_objects = Dict::new();
+        for (handle, entry) in &self.fonts {
+            if entry.is_empty() {
+                continue;
+            }
+            let embedded = fonts::embed(store, entry)?;
+            for stream in &mut self.streams {
+                stream.renumber_glyphs(*handle, &embedded.glyph_map);
+            }
+            font_objects.insert(fonts::resource_name(*handle), embedded.id);
+        }
+
+        let resources_id = store.allocate()?;
+        let form_ids: Vec<ObjId> = self
+            .resources
+            .forms()
+            .iter()
+            .map(|_| store.allocate())
+            .collect::<std::result::Result<_, _>>()?;
+        let mut xobjects = Dict::new();
+        for (form, id) in self.resources.forms().iter().zip(&form_ids) {
+            let content = self
+                .streams
+                .get(form.content)
+                .ok_or(Error::Unsupported("a layer without content"))?;
+            let mut dict = Dict::new();
+            dict.insert("Type", Name::from("XObject"));
+            dict.insert("Subtype", Name::from("Form"));
+            dict.insert("BBox", rect_array(form.bbox));
+            let mut group = Dict::new();
+            group.insert("Type", Name::from("Group"));
+            group.insert("S", Name::from("Transparency"));
+            dict.insert("Group", group);
+            dict.insert("Resources", resources_id);
+            let raw = write_content(&content.ops)?;
+            store.set(
+                *id,
+                Object::Stream(Stream {
+                    dict,
+                    raw: raw.into(),
+                }),
+            );
+            xobjects.insert(form.name.as_str(), *id);
+        }
+        let resources = self.resources.to_dict(font_objects, xobjects);
+        store.set(resources_id, Object::Dict(resources));
+
+        let mut pages = Vec::with_capacity(self.pages.len());
+        for page in &self.pages {
+            let content = self
+                .streams
+                .get(page.content)
+                .ok_or(Error::Unsupported("a page without content"))?;
+            let raw = write_content(&content.ops)?;
+            let contents = store.add(Object::Stream(Stream {
+                dict: Dict::new(),
+                raw: raw.into(),
+            }))?;
+            let mut dict = Dict::new();
+            dict.insert("MediaBox", rect_array([0.0, 0.0, page.size.0, page.size.1]));
+            dict.insert("Resources", resources_id);
+            dict.insert("Contents", contents);
+            pages.push(dict);
+        }
+        doc.add_pages(pages)?;
+        Ok(doc)
+    }
+}
+
+/// Points per scene unit, or `None` for a unit with no physical size.
+fn points_per_unit(unit: SceneUnit) -> Option<f64> {
+    match unit {
+        SceneUnit::Point => Some(1.0),
+        SceneUnit::Millimeter => Some(72.0 / 25.4),
+        // A CSS pixel: 1/96 inch.
+        SceneUnit::Pixel => Some(0.75),
+        _ => None,
+    }
+}
+
+fn rect_array(r: [f64; 4]) -> Object {
+    Object::Array(r.iter().map(|v| Object::Real(*v)).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn writer_is_send_and_sync() {
+        fn check<T: Send + Sync>() {}
+        check::<PdfWriter>();
+        check::<Error>();
+    }
+
+    #[test]
+    fn units() {
+        assert_eq!(points_per_unit(SceneUnit::Point), Some(1.0));
+        assert_eq!(points_per_unit(SceneUnit::Pixel), Some(0.75));
+        assert_eq!(points_per_unit(SceneUnit::Logical), None);
+        let mm = points_per_unit(SceneUnit::Millimeter).unwrap_or(0.0);
+        assert!((mm * 210.0 - 595.2756).abs() < 1e-3);
+    }
+}

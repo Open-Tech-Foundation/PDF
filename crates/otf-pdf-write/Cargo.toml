@@ -1,0 +1,28 @@
+[package]
+name = "otf-pdf-write"
+description = "PDF creation for otf-pdf: writes 2D-Engine scenes as PDF pages, embedding subset fonts with ToUnicode and ActualText."
+readme = "README.md"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+otf-pdf-syntax.workspace = true
+otf-pdf-doc.workspace = true
+otf-pdf-content.workspace = true
+otf-fonts-core.workspace = true
+otf-fonts-subset.workspace = true
+otf-2d-engine-geom.workspace = true
+otf-2d-engine-color.workspace = true
+otf-2d-engine-scene.workspace = true
+
+[dev-dependencies]
+otf-pdf-text.workspace = true
+otf-fonts.workspace = true
+otf-fonts-bundled.workspace = true
+
+[lints]
+workspace = true

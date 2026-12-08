@@ -110,6 +110,45 @@ doc.save_to(&mut my_sink, &options)?;                        // impl Sink
 | `document_id` | content hash | for reproducible IDs of your own |
 | `entropy` | none | required to encrypt |
 
+## Create
+
+Pages are drawn as [2D-Engine](https://github.com/Open-Tech-Foundation/2D-Engine)
+scenes and written by `PdfWriter` (feature `write`, on by default). Text is
+shaped and laid out with [otf-fonts](https://github.com/Open-Tech-Foundation/Fonts)
+and drawn as glyph runs carrying their source text, so it can be searched
+and copied.
+
+```rust
+use otf_pdf::write::{PdfWriter, geom::{Affine, Size}, scene::*};
+
+let mut scene = Scene::with_unit(SceneUnit::Millimeter);
+let mut b = SceneBuilder::new(&mut scene);
+b.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::hex(0x1e66f5ff), &band)?;
+b.draw_glyphs(FontRef(0), 5.0, at, &paint, &glyphs, GlyphOptions::default(),
+              Some(SourceText::with_clusters(text, &clusters)))?;
+b.finish()?;
+
+let mut writer = PdfWriter::new();
+writer.add_font(FontRef(0), font);              // otf_fonts::Font for that handle
+writer.add_scene(&scene, Size::new(210.0, 297.0))?; // one page, A4
+let doc = writer.finish()?;                      // fonts subset and embedded here
+let bytes = doc.save(&SaveOptions::default())?;
+```
+
+| Scene | PDF |
+| --- | --- |
+| Unit `Point`, `Millimeter`, `Pixel` (1/96 in) | Page size in points; `Logical` is refused |
+| Fills, strokes (widths, joins, caps, dashes), curves | Path operators, curves kept as curves |
+| RGB (wide gamut converted to sRGB), CMYK, spot colours | `DeviceRGB`/`DeviceGray`, `DeviceCMYK`, `Separation` |
+| Alpha, overprint | `ExtGState` (`ca`/`CA`, `op`/`OP`, `OPM`) |
+| Layers: clip, opacity | `q`/clip/`Q`; transparency group for opacity |
+| Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
+| Content tags (role, alt, lang) | Marked content (`BDC`/`EMC`) |
+
+Not yet: gradients, images and variable-font coordinates, which return
+`Error::Unsupported`. `Document::add_page` and `add_pages` add pages you
+build yourself.
+
 ## Lower levels
 
 | Module | For |

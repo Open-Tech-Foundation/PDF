@@ -421,3 +421,59 @@ fn page_content_is_replaced() {
     assert_eq!(texts(&reopen(&doc))[0], "");
     assert!(doc.set_page_content(3, Vec::new()).is_err());
 }
+
+fn blank_page(width: i64) -> Dict {
+    let mut page = Dict::new();
+    page.insert(
+        "MediaBox",
+        vec![
+            Object::from(0i64),
+            Object::from(0i64),
+            Object::from(width),
+            Object::from(100i64),
+        ],
+    );
+    page
+}
+
+#[test]
+fn add_pages_to_a_new_document() {
+    let mut doc = Document::new().unwrap();
+    let first = doc.add_page(blank_page(100)).unwrap();
+    let rest = doc
+        .add_pages(vec![blank_page(200), blank_page(300)])
+        .unwrap();
+    assert_eq!(rest.len(), 2);
+    assert!(!rest.contains(&first));
+    let doc = reopen(&doc);
+    let widths: Vec<f64> = doc
+        .pages()
+        .unwrap()
+        .iter()
+        .map(|p| p.media_box.urx)
+        .collect();
+    assert_eq!(widths, [100.0, 200.0, 300.0]);
+}
+
+#[test]
+fn add_page_after_existing_pages() {
+    let mut doc = open(three_pages());
+    let before = texts(&doc);
+    doc.add_page(blank_page(50)).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(doc.page_count().unwrap(), 4);
+    // The old pages keep their inherited attributes and content.
+    assert_eq!(texts(&extract(&doc, &[0, 1, 2])), before);
+    assert_eq!(doc.pages().unwrap()[3].media_box.urx, 50.0);
+}
+
+#[test]
+fn add_no_pages_is_a_no_op() {
+    let mut doc = open(three_pages());
+    assert!(doc.add_pages(Vec::new()).unwrap().is_empty());
+    assert_eq!(reopen(&doc).page_count().unwrap(), 3);
+}
+
+fn extract(doc: &Document, pages: &[usize]) -> Document {
+    reopen(&doc.extract_pages(pages).unwrap())
+}

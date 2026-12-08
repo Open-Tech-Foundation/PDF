@@ -202,7 +202,7 @@ The signer is a trait (`sign(digest) -> signature`) so keys can live in the runt
 - Our signatures validate in Acrobat and EU DSS at each PAdES level.
 
 ### Phase 6: Generation (`write`)
-Drawing is described by 2D-Engine scenes; this project writes the PDF (D35). It owns no shape, paint or colour model of its own.
+Drawing is described by 2D-Engine scenes; this project writes the PDF (D35). It owns no shape, paint or colour model of its own. Started: scene → PDF with paths, colours, layers, tags and text (D37); gradients, images and right-to-left extraction through poppler are open.
 - Page writer: content operators and resources (fonts, images, ExtGState), on the existing content-stream writer. Also used by form and signature appearances (Phases 4 and 5).
 - Text: glyph runs shaped and laid out by `otf-fonts`; fonts subset by `otf-fonts` and embedded as Type0 (`FontFile2`, or `FontFile3`/`OpenType`) with `W`, `ToUnicode`, and `/ActualText` where glyphs and text are not one-to-one, so extraction round-trips.
 - Scene → PDF: walk a 2D-Engine scene at its vector seam (curves kept) and emit pages through the page writer, rasterizing through the engine only what PDF cannot express.
