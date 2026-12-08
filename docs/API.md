@@ -144,10 +144,11 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Alpha, overprint | `ExtGState` (`ca`/`CA`, `op`/`OP`, `OPM`) |
 | Layers: clip, opacity | `q`/clip/`Q`; transparency group for opacity |
 | Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask |
+| Images (`add_image`, `add_encoded_image`), drawn or as a fill paint | Image XObjects: JPEG as it is, others Flate with a soft mask for alpha |
 | Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
 | Content tags (role, alt, lang) | Marked content (`BDC`/`EMC`) |
 
-Not yet: images and variable-font coordinates, which return
+Not yet: image paints on strokes and text, and variable-font coordinates, which return
 `Error::Unsupported`. `Document::add_page` and `add_pages` add pages you
 build yourself.
 

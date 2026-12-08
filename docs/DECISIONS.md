@@ -187,7 +187,7 @@ Amends D15. Every project in the ecosystem (PDF, Fonts, Compress, Pixels, 2D-Eng
   - poppler places the spaces around a number in a right-to-left line by its own rules.
   - Visual order cannot tell apart logical texts that display the same: `Invoice رقم 1042` and `Invoice 1042 رقم` look identical, so an extractor returns one of them.
 - **Tags.** Content tags become marked content with their role (`/Span` without one) and `/Alt` and `/Lang`; no structure tree yet (Phase 7).
-- **Refused for now** with `Error::Unsupported`: images (gradients since D39), variable-font coordinates (`otf-fonts` subsets keep the default instance), glyph IDs above 65535. A stroke whose ends have different caps takes its start cap.
+- **Refused for now** with `Error::Unsupported`: image paints on strokes and text (gradients since D39, images since D40), variable-font coordinates (`otf-fonts` subsets keep the default instance), glyph IDs above 65535. A stroke whose ends have different caps takes its start cap.
 - **Known gap:** a CID-keyed CFF font (most CJK OpenType/CFF fonts) needs its CIDs, not glyph IDs, in the content; `otf-fonts` does not report them yet. TrueType and name-keyed CFF are right.
 - Acceptance so far: a Tamil + English invoice in CMYK extracts exactly through our extractor and `pdftotext`; Arabic (with digits, Latin, dotted letters and vowel signs) exactly through ours, and through `pdftotext` up to the limits above; output is byte-identical across runs; `qpdf --check` waits for the interop job.
 
@@ -207,4 +207,14 @@ Scene gradients (2D-Engine D-71) are written as `/PatternType 2` shading pattern
 - **Repeat and reflect.** Shadings only pad, so the ramp is repeated over whole periods: an outer stitching function over a wider domain, with each period encoded `[0 1]`, or `[1 0]` for odd periods when reflecting. Enough periods are written to cover the page, measured at its corners in gradient space, up to 4096; more is refused rather than cut short. A repeating radial gradient whose focal point is not inside its circle has no such cover and is refused.
 - **Degenerate gradients** (zero length or radius) are painted in their last stop's colour, as the engine paints them.
 - **Checked by rendering.** The end-to-end tests render pages with poppler (`pdftoppm`, when installed) and check pixel colours for direction, transforms, layers, masks, repeat and reflect. A wrong pattern matrix still produces a valid file, so structure checks alone would miss it.
+
+## D40: Images
+Images reach the writer like fonts: the caller gives each `ImageRef` its image, with `PdfWriter::add_image` (an `otf-pixels` image, decoded then) or `add_encoded_image` (a file). Decoding is `otf-pixels`' work (org rule: no duplicate work); the writer depends on it with only its raw and JPEG codecs, and a caller's own `otf-pixels` features add the codecs it decodes with.
+- **JPEG as it is.** A JPEG that `otf-pixels` reads as 8-bit grey or RGB is embedded unchanged (`DCTDecode`). Its decoder refuses CMYK, 12-bit, arithmetic and lossless JPEGs, so one it opens is one every reader can; no JPEG parsing here. A CMYK JPEG is refused, as `otf-pixels` refuses it.
+- **Everything else** is decoded to 8-bit grey or RGB (16-bit and float narrowed) and Flate-compressed. Alpha, straight in `otf-pixels`, becomes a soft-mask image, dropped when every pixel is opaque.
+- **Placement** follows 2D-Engine D-85: the image covers `[0, w] × [0, h]` in image space, rows going down. A PDF image fills the unit square with its first row at the top, so a draw writes its transform, then `[w 0 0 −h 0 h]`, then `Do`. (Its vector interface docs still say "unit square"; D-85 and the CPU renderer are pixel space.) Draw alpha goes in `ca`.
+- **Sampling.** Bilinear is `/Interpolate true`, nearest leaves it unset. That is a property of the image object, so an image drawn both ways is written twice, sharing its soft mask.
+- **Image paints** on fills clip to the path and draw the image placed in the path's space (paint placement, then draw transform), so nothing shows beyond the image, as D-85 says. On strokes and text they are refused. The published scene (0.1) cannot name a paint's placement yet (`intern_transform` is unreleased), so it is the identity until then.
+- **Embedded once**, at `finish`, and only images a page drew. Rows are the image's stored rows: orientation is the caller's to apply (`Image::orient`).
+- Checked by rendering with poppler: orientation by quadrant, alpha, a JPEG's bytes kept and its colour shown, clipping by a paint, layers.
 

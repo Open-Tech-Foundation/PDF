@@ -1,0 +1,299 @@
+//! Images a scene draws, from the caller's registry, as PDF image XObjects.
+//!
+//! Decoding is `otf-pixels`' work. A JPEG it reads as 8-bit grey or RGB is
+//! embedded as it is (`DCTDecode`): its decoder refuses what PDF's would
+//! struggle with (CMYK, 12-bit, arithmetic coding, lossless), so a JPEG it
+//! opens is one any reader can. Anything else is decoded to 8-bit grey or
+//! RGB and compressed with Flate; alpha, which `otf-pixels` keeps straight,
+//! becomes a soft mask (`/SMask`). Rows are the image's stored rows, as
+//! `otf-pixels` gives them: orientation is the caller's to apply.
+
+use otf_2d_engine_scene::{ImageRef, Sampling};
+use otf_pdf_doc::Store;
+use otf_pdf_syntax::filters::flate_encode;
+use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
+use otf_pixels::{EncodeOptions, Format, Image, PixelFormat};
+
+use crate::{Error, Result};
+
+/// An image's pixels, ready to embed.
+#[derive(Debug)]
+pub(crate) enum ImageData {
+    /// A JPEG embedded as it is.
+    Jpeg {
+        bytes: Vec<u8>,
+        width: u32,
+        height: u32,
+        gray: bool,
+    },
+    /// Decoded 8-bit samples, rows packed, with alpha apart if it has any
+    /// that is not opaque.
+    Samples {
+        width: u32,
+        height: u32,
+        gray: bool,
+        color: Vec<u8>,
+        alpha: Option<Vec<u8>>,
+    },
+}
+
+/// A registered image, and how it has been drawn.
+#[derive(Debug)]
+pub(crate) struct ImageEntry {
+    pub data: ImageData,
+    /// Drawn nearest (`/Interpolate false`), and drawn smooth.
+    pub used: [bool; 2],
+}
+
+impl ImageEntry {
+    pub fn new(data: ImageData) -> Self {
+        Self {
+            data,
+            used: [false; 2],
+        }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        match self.data {
+            ImageData::Jpeg { width, height, .. } | ImageData::Samples { width, height, .. } => {
+                (width, height)
+            }
+        }
+    }
+
+    /// Records a draw with `sampling` and returns the `/XObject` name.
+    pub fn draw(&mut self, handle: ImageRef, sampling: Sampling) -> Name {
+        let smooth = sampling == Sampling::Bilinear;
+        if let Some(used) = self.used.get_mut(usize::from(smooth)) {
+            *used = true;
+        }
+        Name::from(resource_name(handle, smooth).as_str())
+    }
+}
+
+/// The `/XObject` name of `handle` drawn smooth or not.
+pub(crate) fn resource_name(handle: ImageRef, smooth: bool) -> String {
+    format!("Im{}{}", handle.index(), if smooth { "s" } else { "" })
+}
+
+/// Decodes `image` to 8-bit samples.
+pub(crate) fn decode(image: Image) -> Result<ImageData> {
+    let descriptor = image.descriptor()?;
+    let (gray, has_alpha) = match descriptor.pixel {
+        PixelFormat::Gray8 | PixelFormat::Gray16 => (true, false),
+        PixelFormat::GrayA8 => (true, true),
+        PixelFormat::Rgb8 | PixelFormat::Rgb16 | PixelFormat::RgbF32 => (false, false),
+        _ => (false, true),
+    };
+    let target = match (gray, has_alpha) {
+        (true, false) => PixelFormat::Gray8,
+        (true, true) => PixelFormat::GrayA8,
+        (false, false) => PixelFormat::Rgb8,
+        (false, true) => PixelFormat::Rgba8,
+    };
+    let bytes = image
+        .to_pixel_format(target)
+        .output(Format::Raw, EncodeOptions::default())
+        .bytes()?;
+    let (width, height) = (descriptor.width, descriptor.height);
+    let channels = usize::from(!gray) * 2 + 1;
+    let expected = (width as usize)
+        .checked_mul(height as usize)
+        .and_then(|n| n.checked_mul(channels + usize::from(has_alpha)))
+        .ok_or(Error::Unsupported("an image too large to address"))?;
+    if bytes.len() != expected || width == 0 || height == 0 {
+        return Err(Error::Unsupported(
+            "an image whose pixels do not match its size",
+        ));
+    }
+    let (color, alpha) = if has_alpha {
+        let stride = channels + 1;
+        let mut color = Vec::with_capacity(bytes.len() / stride * channels);
+        let mut alpha = Vec::with_capacity(bytes.len() / stride);
+        for pixel in bytes.chunks_exact(stride) {
+            let (c, a) = pixel.split_at(channels);
+            color.extend_from_slice(c);
+            alpha.extend_from_slice(a);
+        }
+        let opaque = alpha.iter().all(|a| *a == 255);
+        (color, (!opaque).then_some(alpha))
+    } else {
+        (bytes, None)
+    };
+    Ok(ImageData::Samples {
+        width,
+        height,
+        gray,
+        color,
+        alpha,
+    })
+}
+
+/// Reads an encoded image: a JPEG `otf-pixels` reads as 8-bit grey or RGB is
+/// kept as it is; anything else is decoded.
+pub(crate) fn read_encoded(bytes: Vec<u8>) -> Result<ImageData> {
+    let image = Image::from_stream(std::io::Cursor::new(bytes.clone()))?;
+    let metadata = image.metadata()?;
+    if metadata.format == Format::Jpeg
+        && matches!(metadata.pixel, PixelFormat::Gray8 | PixelFormat::Rgb8)
+        && metadata.width > 0
+        && metadata.height > 0
+    {
+        return Ok(ImageData::Jpeg {
+            bytes,
+            width: metadata.width,
+            height: metadata.height,
+            gray: metadata.pixel == PixelFormat::Gray8,
+        });
+    }
+    decode(image)
+}
+
+/// Writes the XObjects `entry` was drawn as and returns them by name.
+pub(crate) fn embed(
+    store: &mut Store,
+    handle: ImageRef,
+    entry: &ImageEntry,
+) -> Result<Vec<(String, ObjId)>> {
+    let mut out = Vec::new();
+    // The samples (and mask) are shared by both sampling variants.
+    let (mut base, raw, mask) = match &entry.data {
+        ImageData::Jpeg {
+            bytes,
+            width,
+            height,
+            gray,
+        } => {
+            let mut d = header(*width, *height, *gray);
+            d.insert("Filter", Name::from("DCTDecode"));
+            (d, bytes.clone(), None)
+        }
+        ImageData::Samples {
+            width,
+            height,
+            gray,
+            color,
+            alpha,
+        } => {
+            let mut d = header(*width, *height, *gray);
+            d.insert("Filter", Name::from("FlateDecode"));
+            let mask = match alpha {
+                Some(alpha) => {
+                    let mut m = header(*width, *height, true);
+                    m.insert("Filter", Name::from("FlateDecode"));
+                    Some(store.add(Object::Stream(Stream {
+                        dict: m,
+                        raw: flate_encode(alpha)?.into(),
+                    }))?)
+                }
+                None => None,
+            };
+            (d, flate_encode(color)?, mask)
+        }
+    };
+    if let Some(mask) = mask {
+        base.insert("SMask", mask);
+    }
+    for (smooth, used) in [(false, entry.used[0]), (true, entry.used[1])] {
+        if !used {
+            continue;
+        }
+        let mut dict = base.clone();
+        if smooth {
+            dict.insert("Interpolate", true);
+        }
+        let id = store.add(Object::Stream(Stream {
+            dict,
+            raw: raw.clone().into(),
+        }))?;
+        out.push((resource_name(handle, smooth), id));
+    }
+    Ok(out)
+}
+
+fn header(width: u32, height: u32, gray: bool) -> Dict {
+    let mut d = Dict::new();
+    d.insert("Type", Name::from("XObject"));
+    d.insert("Subtype", Name::from("Image"));
+    d.insert("Width", i64::from(width));
+    d.insert("Height", i64::from(height));
+    d.insert(
+        "ColorSpace",
+        Name::from(if gray { "DeviceGray" } else { "DeviceRGB" }),
+    );
+    d.insert("BitsPerComponent", 8i64);
+    d
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use otf_pixels::ImageDescriptor;
+
+    fn raw(width: u32, height: u32, pixel: PixelFormat, bytes: Vec<u8>) -> Image {
+        let descriptor = ImageDescriptor::new(width, height, pixel).unwrap();
+        Image::from_raw(descriptor, bytes).unwrap()
+    }
+
+    #[test]
+    fn alpha_is_split_into_a_mask() {
+        let image = raw(
+            2,
+            1,
+            PixelFormat::Rgba8,
+            vec![255, 0, 0, 255, 0, 0, 255, 128],
+        );
+        let ImageData::Samples {
+            color, alpha, gray, ..
+        } = decode(image).unwrap()
+        else {
+            panic!("not samples");
+        };
+        assert!(!gray);
+        assert_eq!(color, [255, 0, 0, 0, 0, 255]);
+        assert_eq!(alpha, Some(vec![255, 128]));
+    }
+
+    #[test]
+    fn opaque_alpha_needs_no_mask() {
+        let image = raw(1, 1, PixelFormat::GrayA8, vec![9, 255]);
+        let ImageData::Samples {
+            color, alpha, gray, ..
+        } = decode(image).unwrap()
+        else {
+            panic!("not samples");
+        };
+        assert!(gray);
+        assert_eq!(color, [9]);
+        assert_eq!(alpha, None);
+    }
+
+    #[test]
+    fn sixteen_bit_narrows_to_eight() {
+        let image = raw(1, 1, PixelFormat::Gray16, vec![0xff, 0xff]);
+        let ImageData::Samples { color, .. } = decode(image).unwrap() else {
+            panic!("not samples");
+        };
+        assert_eq!(color, [255]);
+    }
+
+    #[test]
+    fn names_tell_sampling_apart() {
+        let mut entry = ImageEntry::new(ImageData::Samples {
+            width: 1,
+            height: 1,
+            gray: true,
+            color: vec![0],
+            alpha: None,
+        });
+        assert_eq!(
+            entry.draw(ImageRef(3), Sampling::Nearest),
+            Name::from("Im3")
+        );
+        assert_eq!(
+            entry.draw(ImageRef(3), Sampling::Bilinear),
+            Name::from("Im3s")
+        );
+        assert_eq!(entry.used, [true, true]);
+    }
+}

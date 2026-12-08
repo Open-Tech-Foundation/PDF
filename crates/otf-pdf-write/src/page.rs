@@ -6,20 +6,22 @@ use std::collections::BTreeMap;
 use otf_2d_engine_color::{ColorSpace, ProcessColor};
 use otf_2d_engine_geom::{Affine, Rect};
 use otf_2d_engine_scene::{
-    Cap, ClipElement, DrawItem, FillRule, FontRef, Glyph, GlyphRunView, Join, OverprintMode, Paint,
-    PaintColor, ResolvedScene, StrokeView,
+    Cap, ClipElement, DrawItem, FillRule, FontRef, Glyph, GlyphRunView, ImageRef, Join,
+    OverprintMode, Paint, PaintColor, ResolvedScene, Sampling, StrokeView,
 };
 use otf_pdf_syntax::{Dict, Name, Object, PdfString};
 
 use crate::content::{Content, num};
 use crate::fonts::{FontEntry, resource_name};
 use crate::gradient::{self, Alpha, GradientInk, Placement};
+use crate::images::ImageEntry;
 use crate::resources::{GraphicsState, Mask, Resources, text_string};
 use crate::{Error, Result};
 
 /// Writes pages into the writer's shared state.
 pub(crate) struct PageWriter<'w> {
     pub fonts: &'w mut BTreeMap<FontRef, FontEntry>,
+    pub images: &'w mut BTreeMap<ImageRef, ImageEntry>,
     pub streams: &'w mut Vec<Content>,
     pub resources: &'w mut Resources,
     /// Scene units → the page's default space, and the page in scene units;
@@ -70,11 +72,13 @@ enum Ink {
 impl<'w> PageWriter<'w> {
     pub fn new(
         fonts: &'w mut BTreeMap<FontRef, FontEntry>,
+        images: &'w mut BTreeMap<ImageRef, ImageEntry>,
         streams: &'w mut Vec<Content>,
         resources: &'w mut Resources,
     ) -> Self {
         Self {
             fonts,
+            images,
             streams,
             resources,
             page_base: Affine::IDENTITY,
@@ -111,6 +115,32 @@ impl<'w> PageWriter<'w> {
                     overprint,
                     ..
                 } => {
+                    if let Paint::Image {
+                        image,
+                        sampling,
+                        transform: placement,
+                    } = paint
+                    {
+                        // The image, placed in the path's space, shows
+                        // through the path; nothing beyond the image.
+                        current.op(b"q", Vec::new());
+                        self.set_state(&mut current, None, None, None, overprint, false);
+                        current.path(path.elements(), transform);
+                        current.op(
+                            if rule == FillRule::EvenOdd {
+                                b"W*"
+                            } else {
+                                b"W"
+                            },
+                            Vec::new(),
+                        );
+                        current.op(b"n", Vec::new());
+                        current.concat(transform);
+                        current.concat(resolved.transform(placement));
+                        self.image(&mut current, image, sampling)?;
+                        current.op(b"Q", Vec::new());
+                        continue;
+                    }
                     current.op(b"q", Vec::new());
                     let ink = self.set_ink(&mut current, resolved, &paint, false, transform)?;
                     self.set_state(&mut current, ink.alpha, None, ink.mask, overprint, false);
@@ -151,7 +181,20 @@ impl<'w> PageWriter<'w> {
                 } => {
                     self.glyphs(&mut current, resolved, &run, transform, &paint, overprint)?;
                 }
-                DrawItem::Image { .. } => return Err(Error::Unsupported("images")),
+                DrawItem::Image {
+                    image,
+                    transform,
+                    sampling,
+                    alpha,
+                    ..
+                } => {
+                    current.op(b"q", Vec::new());
+                    let alpha = (alpha < 1.0).then_some(alpha.max(0.0));
+                    self.set_state(&mut current, alpha, None, None, None, false);
+                    current.concat(transform);
+                    self.image(&mut current, image, sampling)?;
+                    current.op(b"Q", Vec::new());
+                }
                 DrawItem::BeginLayer {
                     alpha,
                     clip,
@@ -270,7 +313,9 @@ impl<'w> PageWriter<'w> {
             |fill: &'static [u8], stroke_op: &'static [u8]| if stroke { stroke_op } else { fill };
         let color = match paint {
             Paint::Solid(color) => *color,
-            Paint::Image { .. } => return Err(Error::Unsupported("image paints")),
+            Paint::Image { .. } => {
+                return Err(Error::Unsupported("image paints on strokes and text"));
+            }
             _ => {
                 let placement = Placement {
                     transform,
@@ -319,6 +364,22 @@ impl<'w> PageWriter<'w> {
             alpha: (alpha < 1.0).then_some(alpha.max(0.0)),
             mask: None,
         })
+    }
+
+    /// Draws `image` over its image space, `[0, w] × [0, h]` with rows going
+    /// down (2D-Engine D-85), under the current transform. A PDF image
+    /// fills the unit square with its first row at the top.
+    fn image(&mut self, content: &mut Content, image: ImageRef, sampling: Sampling) -> Result<()> {
+        let entry = self
+            .images
+            .get_mut(&image)
+            .ok_or(Error::MissingImage(image))?;
+        let (w, h) = entry.size();
+        let (w, h) = (f64::from(w), f64::from(h));
+        let name = entry.draw(image, sampling);
+        content.nums(b"cm", &[w, 0.0, 0.0, -h, 0.0, h]);
+        content.op(b"Do", vec![Object::Name(name)]);
+        Ok(())
     }
 
     /// A solid colour as PDF writes it, and its alpha.

@@ -18,8 +18,13 @@ otf-fonts-subset.workspace = true
 otf-2d-engine-geom.workspace = true
 otf-2d-engine-color.workspace = true
 otf-2d-engine-scene.workspace = true
+# Image decoding; raw output, and JPEG for embedding JPEGs as they are.
+# A caller's own otf-pixels features add the codecs it decodes with.
+otf-pixels = { workspace = true, features = ["raw", "jpeg"] }
 
 [dev-dependencies]
+# The PNG codec, for images the tests decode.
+otf-pixels = { workspace = true, features = ["raw", "jpeg", "png"] }
 otf-pdf-text.workspace = true
 otf-fonts.workspace = true
 otf-fonts-bundled.workspace = true

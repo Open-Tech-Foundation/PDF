@@ -27,12 +27,15 @@
 //! ```
 //!
 //! Fonts are subset and embedded when the document is finished. Gradients
-//! become shading patterns (D39). Not yet written: images, which are refused
-//! with [`Error::Unsupported`] rather than drawn wrong.
+//! become shading patterns (D39). Images come from the caller's registry
+//! through [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`]
+//! (D40). What this version cannot write, such as image paints on strokes,
+//! is refused with [`Error::Unsupported`] rather than drawn wrong.
 
 mod content;
 mod fonts;
 mod gradient;
+mod images;
 mod page;
 mod resources;
 
@@ -41,7 +44,7 @@ use std::fmt;
 
 use otf_2d_engine_geom::{Rect, Size};
 use otf_2d_engine_scene::{
-    FontRef, ResolveParams, ResolvedScene, Resolver, Scene, SceneUnit, VectorParams,
+    FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene, SceneUnit, VectorParams,
 };
 use otf_pdf_content::write_content;
 use otf_pdf_doc::Document;
@@ -49,6 +52,7 @@ use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
 
 use crate::content::Content;
 use crate::fonts::FontEntry;
+use crate::images::ImageEntry;
 use crate::resources::Resources;
 
 /// The 2D-Engine colour types scenes are painted with, re-exported so that a
@@ -58,6 +62,8 @@ pub use otf_2d_engine_color as color;
 pub use otf_2d_engine_geom as geom;
 /// The 2D-Engine scene: build pages with its `SceneBuilder`.
 pub use otf_2d_engine_scene as scene;
+/// `otf-pixels`, the version images are given to the writer in.
+pub use otf_pixels as pixels;
 
 /// What can go wrong while writing a PDF.
 #[derive(Debug)]
@@ -77,6 +83,11 @@ pub enum Error {
     MissingFont(FontRef),
     /// The page size is zero, negative or not finite.
     InvalidPageSize,
+    /// An image could not be read or decoded.
+    Image(otf_pixels::PixelsError),
+    /// An image draw or paint uses an image that was not given to
+    /// [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`].
+    MissingImage(ImageRef),
     /// The scene uses something this version cannot write yet.
     Unsupported(&'static str),
 }
@@ -92,6 +103,8 @@ impl fmt::Display for Error {
             }
             Error::MissingFont(font) => write!(f, "font {} was not added", font.index()),
             Error::InvalidPageSize => write!(f, "the page size must be positive and finite"),
+            Error::Image(e) => write!(f, "image: {e}"),
+            Error::MissingImage(image) => write!(f, "image {} was not added", image.index()),
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
     }
@@ -103,6 +116,7 @@ impl std::error::Error for Error {
             Error::Pdf(e) => Some(e),
             Error::Font(e) => Some(e),
             Error::Subset(e) => Some(e),
+            Error::Image(e) => Some(e),
             _ => None,
         }
     }
@@ -123,6 +137,12 @@ impl From<otf_fonts_core::Error> for Error {
 impl From<otf_fonts_subset::Error> for Error {
     fn from(e: otf_fonts_subset::Error) -> Self {
         Error::Subset(e)
+    }
+}
+
+impl From<otf_pixels::PixelsError> for Error {
+    fn from(e: otf_pixels::PixelsError) -> Self {
+        Error::Image(e)
     }
 }
 
@@ -153,6 +173,7 @@ struct PageRecord {
 #[derive(Debug, Default)]
 pub struct PdfWriter {
     fonts: BTreeMap<FontRef, FontEntry>,
+    images: BTreeMap<ImageRef, ImageEntry>,
     /// Page and form content, in the order they were written.
     streams: Vec<Content>,
     pages: Vec<PageRecord>,
@@ -170,6 +191,30 @@ impl PdfWriter {
     /// added before under the same handle.
     pub fn add_font(&mut self, handle: FontRef, font: otf_fonts_core::Font) {
         self.fonts.insert(handle, FontEntry::new(font));
+    }
+
+    /// The image that image draws and image paints naming `handle` show:
+    /// the same handle the caller's image registry gave the scene. It is
+    /// decoded now, to 8-bit grey or RGB with any alpha as a soft mask, and
+    /// embedded once, when a page draws it. Replaces an image added before
+    /// under the same handle.
+    ///
+    /// Rows are taken as `image` gives them: apply an orientation first
+    /// ([`otf_pixels::Image::orient`]) if the scene expects it applied.
+    pub fn add_image(&mut self, handle: ImageRef, image: otf_pixels::Image) -> Result<()> {
+        let data = images::decode(image)?;
+        self.images.insert(handle, ImageEntry::new(data));
+        Ok(())
+    }
+
+    /// As [`add_image`](Self::add_image), from an encoded file. A JPEG that
+    /// `otf-pixels` reads as 8-bit grey or RGB is embedded as it is, without
+    /// decoding and re-encoding it; any other image is decoded, with the
+    /// codecs the build of `otf-pixels` includes.
+    pub fn add_encoded_image(&mut self, handle: ImageRef, bytes: Vec<u8>) -> Result<()> {
+        let data = images::read_encoded(bytes)?;
+        self.images.insert(handle, ImageEntry::new(data));
+        Ok(())
     }
 
     /// How many pages have been added.
@@ -202,8 +247,12 @@ impl PdfWriter {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return Err(Error::InvalidPageSize);
         }
-        let mut writer =
-            page::PageWriter::new(&mut self.fonts, &mut self.streams, &mut self.resources);
+        let mut writer = page::PageWriter::new(
+            &mut self.fonts,
+            &mut self.images,
+            &mut self.streams,
+            &mut self.resources,
+        );
         let content = writer.write(resolved, scale, width, height)?;
         self.pages.push(PageRecord {
             content,
@@ -292,6 +341,11 @@ impl PdfWriter {
                 dict,
                 raw: raw.into(),
             }))?);
+        }
+        for (handle, entry) in &self.images {
+            for (name, id) in images::embed(store, *handle, entry)? {
+                xobjects.insert(name.as_str(), id);
+            }
         }
         let resources = self.resources.to_dict(font_objects, xobjects, &mask_ids);
         store.set(resources_id, Object::Dict(resources));

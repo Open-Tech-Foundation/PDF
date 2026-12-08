@@ -22,9 +22,13 @@ versioning: [SemVer](https://semver.org/).
   `ToUnicode` and `/ActualText`, so text extracts as written. Linear and
   radial gradients (pad, repeat, reflect; RGB, CMYK or spot stops) become
   shading patterns, with a soft mask where their alpha varies (D39), on
-  fills, strokes and text. Images and variable-font coordinates return
+  fills, strokes and text. Images, from `add_image` (an `otf-pixels` image)
+  or `add_encoded_image` (a file; JPEGs embedded as they are), are drawn
+  or used as fill paints, with alpha as a soft mask (D40). Image paints on
+  strokes and text, and variable-font coordinates, return
   `Error::Unsupported`.
-- **otf-pdf:** The `write` module (feature `write`, on by default).
+- **otf-pdf:** The `write` module (feature `write`, on by default), with
+  `otf-pixels` re-exported as `write::pixels`.
 - **otf-pdf-doc:** `Document::add_page` and `Document::add_pages`.
 
 - **otf-pdf-text:** Right-to-left text (Arabic, Hebrew) is read in logical

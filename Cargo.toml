@@ -92,7 +92,7 @@ cms = "0.2.3"
 otf-compress = { version = "0.3.0", default-features = false }
 
 # Images (from Phase 6), from crates.io (D14).
-otf-pixels = "0.5.0"
+otf-pixels = { version = "0.6.0", default-features = false }
 
 [workspace.lints.rust]
 missing_docs = "deny"
