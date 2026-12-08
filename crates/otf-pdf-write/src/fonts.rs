@@ -1,25 +1,102 @@
 //! Embedding fonts: every font a document draws with is subset by
 //! `otf-fonts` to the glyphs used and written as a Type0 font with
-//! `Identity-H` encoding, so content strings are two-byte glyph IDs.
+//! `Identity-H` encoding, so content strings are two-byte codes: glyph IDs,
+//! or CIDs for a CID-keyed CFF font.
+//!
+//! A font drawn at a variable-font position is its own face, embedded as a
+//! static instance at that position (D42).
 
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
 use otf_2d_engine_scene::FontRef;
-use otf_fonts_core::{Font, GlyphId, Instance, OutlineFormat, PathCommand, Style, Variations};
+use otf_fonts_core::{Font, GlyphId, Instance, OutlineFormat, Style, Tag, Variations};
 use otf_fonts_subset::{GlyphSet, Subset, SubsetOptions, subset};
 use otf_pdf_doc::Store;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, PdfString, Stream};
 
 use crate::{Error, Result};
 
-/// A font a document draws with, and what it has drawn so far.
+/// The fonts a document draws with: the caller's registry, and the faces
+/// (a font at one variable-font position) its glyph runs have used.
+#[derive(Debug, Default)]
+pub(crate) struct Fonts {
+    registry: BTreeMap<FontRef, Font>,
+    faces: Vec<FontEntry>,
+    index: BTreeMap<(FontRef, Vec<(Tag, u32)>), usize>,
+}
+
+impl Fonts {
+    /// Sets the font for `handle`. Runs drawn before keep the font they
+    /// were drawn with.
+    pub fn add(&mut self, handle: FontRef, font: Font) {
+        self.registry.insert(handle, font);
+        self.index.retain(|(h, _), _| *h != handle);
+    }
+
+    /// The face a run naming `handle` at `coords` is drawn with: the
+    /// font's axes in its `fvar` order, in user-space units (D42).
+    pub fn face(&mut self, handle: FontRef, coords: &[f32]) -> Result<usize> {
+        let font = self
+            .registry
+            .get(&handle)
+            .ok_or(Error::MissingFont(handle))?;
+        let location = location(font, coords).ok_or(Error::InvalidVariations(handle))?;
+        let key = (
+            handle,
+            location
+                .settings()
+                .iter()
+                .map(|(t, v)| (*t, v.to_bits()))
+                .collect::<Vec<_>>(),
+        );
+        if let Some(&face) = self.index.get(&key) {
+            return Ok(face);
+        }
+        let face = self.faces.len();
+        self.faces.push(FontEntry::new(font.clone(), location));
+        self.index.insert(key, face);
+        Ok(face)
+    }
+
+    pub fn get_mut(&mut self, face: usize) -> Option<&mut FontEntry> {
+        self.faces.get_mut(face)
+    }
+
+    /// Every face, by index.
+    pub fn faces(&self) -> &[FontEntry] {
+        &self.faces
+    }
+}
+
+/// `coords` as a location, with axes at their default left out and values
+/// clamped to their axis, so equal positions are one face; `None` when
+/// there are more coordinates than axes.
+fn location(font: &Font, coords: &[f32]) -> Option<Variations> {
+    let axes = font.info().axes;
+    if coords.len() > axes.len() {
+        return None;
+    }
+    let mut location = Variations::new();
+    for (axis, value) in axes.iter().zip(coords) {
+        let value = value.clamp(axis.min.min(axis.max), axis.max.max(axis.min));
+        if value != axis.default {
+            location = location.set(axis.tag, value);
+        }
+    }
+    Some(location)
+}
+
+/// A font at one variable-font position, and what it has drawn so far.
 #[derive(Debug)]
 pub(crate) struct FontEntry {
     font: Font,
-    /// Design-unit instance, for advances; `None` if the font cannot make
-    /// one (it has no `head`), in which case it cannot be embedded either.
+    /// Where on its axes it is drawn; empty for the default.
+    location: Variations,
+    /// Design-unit instance at that position, for advances; `None` if the
+    /// font cannot make one (it has no `head`), in which case it cannot be
+    /// embedded either.
     instance: Option<Instance>,
     units_per_em: u16,
     /// The glyphs drawn, with the text each stands for where known.
@@ -31,13 +108,12 @@ pub(crate) struct FontEntry {
 }
 
 impl FontEntry {
-    pub fn new(font: Font) -> Self {
+    fn new(font: Font, location: Variations) -> Self {
         let units_per_em = font.info().units_per_em;
-        let instance = font
-            .instance(f32::from(units_per_em), &Variations::new())
-            .ok();
+        let instance = font.instance(f32::from(units_per_em), &location).ok();
         Self {
             font,
+            location,
             instance,
             units_per_em,
             glyphs: GlyphSet::new(),
@@ -55,7 +131,7 @@ impl FontEntry {
             .contains(&u32::from(glyph))
     }
 
-    /// Whether no glyph of this font has been drawn.
+    /// Whether no glyph of this face has been drawn.
     pub fn is_empty(&self) -> bool {
         !self.used
     }
@@ -64,7 +140,8 @@ impl FontEntry {
         f64::from(self.units_per_em.max(1))
     }
 
-    /// The advance of `glyph` in design units; `0` if the font has none.
+    /// The advance of `glyph` in design units at this face's position; `0`
+    /// if the font has none.
     pub fn advance(&self, glyph: u16) -> f64 {
         self.instance
             .as_ref()
@@ -88,39 +165,74 @@ impl FontEntry {
     }
 }
 
-/// The resource name of the font drawn for `handle`.
-pub(crate) fn resource_name(handle: FontRef) -> Name {
-    Name::from(format!("F{}", handle.index()).as_str())
+/// The resource name of face `face`.
+pub(crate) fn resource_name(face: usize) -> Name {
+    Name::from(format!("F{face}").as_str())
 }
 
-/// An embedded font: its `/Type0` object and how its glyphs were renumbered.
+/// An embedded font: its `/Type0` object and the code each original glyph
+/// is written with.
 pub(crate) struct Embedded {
     pub id: ObjId,
-    /// Original glyph ID → subset glyph ID.
-    pub glyph_map: BTreeMap<u16, u16>,
+    /// Original glyph ID → code: the subset glyph ID, or its CID in a
+    /// CID-keyed CFF subset.
+    pub codes: BTreeMap<u16, u16>,
 }
 
 /// Subsets `entry` to the glyphs drawn and writes its objects to `store`.
 pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
     let info = entry.font.info();
-    let kind = match info.outline_format {
+    let mut options = SubsetOptions::default();
+    // A position other than the default is pinned; so is a CFF2 font at
+    // its default, which PDF cannot embed as it is (instancing makes it
+    // CID-keyed CFF).
+    if !entry.location.settings().is_empty() || info.outline_format == OutlineFormat::Cff2 {
+        options = options.instance(&entry.location);
+    }
+    let sub = subset(&entry.font, &entry.glyphs, &options)?;
+    let kind = match sub.outline_format {
         OutlineFormat::TrueType => Kind::TrueType,
         OutlineFormat::Cff => Kind::Cff,
         OutlineFormat::Cff2 => return Err(Error::Unsupported("CFF2 fonts")),
         _ => return Err(Error::Unsupported("fonts without outlines")),
     };
-    let sub = subset(&entry.font, &entry.glyphs, &SubsetOptions::default())?;
     let scale = 1000.0 / f64::from(sub.units_per_em.max(1));
 
-    let glyph_map: BTreeMap<u16, u16> = sub
-        .glyph_map()
-        .iter()
-        .filter_map(|(old, new)| Some((u16::try_from(old.0).ok()?, u16::try_from(new.0).ok()?)))
-        .collect();
+    // The code each new glyph is written with.
+    let code = |new: GlyphId| -> Option<u16> {
+        let code = if sub.is_cid_keyed() {
+            sub.cid(new)?
+        } else {
+            new.0
+        };
+        u16::try_from(code).ok()
+    };
+    // Codes are CIDs, as the spec says; but poppler, which Linux viewers use,
+    // reads an OpenType-wrapped CFF font by glyph ID. Until otf-fonts gives
+    // the bare CFF table (`CIDFontType0C`), a font whose CIDs are not its
+    // glyph IDs is refused rather than shown blank (D42).
+    if sub.is_cid_keyed()
+        && sub
+            .glyph_map()
+            .iter()
+            .any(|(_, new)| sub.cid(*new) != Some(new.0))
+    {
+        return Err(Error::Unsupported(
+            "CID-keyed CFF fonts whose CIDs are not their glyph IDs, such as most CJK OpenType fonts",
+        ));
+    }
+    let mut codes = BTreeMap::new();
+    for (old, new) in sub.glyph_map() {
+        let (Ok(old), Some(c)) = (u16::try_from(old.0), code(*new)) else {
+            return Err(Error::Unsupported("glyph codes above 65535"));
+        };
+        codes.insert(old, c);
+    }
     let base_font = format!(
-        "{}+{}",
-        subset_tag(&sub, &glyph_map),
-        postscript_name(info.postscript_name.as_deref())
+        "{}+{}{}",
+        subset_tag(&sub, &codes),
+        postscript_name(info.postscript_name.as_deref()),
+        location_suffix(&entry.location),
     );
 
     // The font program.
@@ -140,12 +252,12 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
         raw: sub.data.clone().into(),
     }))?;
 
-    // The descriptor.
-    let metrics = entry.font.metrics(f32::from(sub.units_per_em.max(1))).ok();
+    // The descriptor, with metrics at the face's position.
+    let metrics = entry.instance.as_ref().and_then(|i| i.metrics().ok());
     let mut descriptor = Dict::new();
     descriptor.insert("Type", Name::from("FontDescriptor"));
     descriptor.insert("FontName", Name::from(base_font.as_str()));
-    let mut flags = 4i64; // Symbolic: glyphs are addressed by ID, not by a standard encoding.
+    let mut flags = 4i64; // Symbolic: glyphs are addressed by code, not by a standard encoding.
     if info.is_monospace {
         flags |= 1;
     }
@@ -153,13 +265,12 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
         flags |= 64;
     }
     descriptor.insert("Flags", flags);
-    let bbox = glyph_bbox(entry, &glyph_map).map(|b| b.map(|v| (v * scale).round()));
+    let bbox = sub
+        .bounds()
+        .map_or([0.0; 4], |b| b.map(|v| (f64::from(v) * scale).round()));
     descriptor.insert(
         "FontBBox",
-        bbox.unwrap_or([0.0, 0.0, 0.0, 0.0])
-            .iter()
-            .map(|v| Object::Real(*v))
-            .collect::<Vec<_>>(),
+        bbox.iter().map(|v| Object::Real(*v)).collect::<Vec<_>>(),
     );
     let m = |v: Option<f32>| Object::Real((f64::from(v.unwrap_or(0.0)) * scale).round());
     descriptor.insert(
@@ -175,8 +286,15 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
             .and_then(|m| m.cap_height)
             .or(metrics.as_ref().map(|m| m.ascent))),
     );
-    // Not in the font: the usual estimate from its weight.
-    let stem = 50.0 + (f64::from(info.weight) / 65.0).powi(2);
+    // Not in the font: the usual estimate from its weight, at its `wght`
+    // when it has one.
+    let weight = entry
+        .location
+        .settings()
+        .iter()
+        .find(|(t, _)| *t == Tag::new(b"wght"))
+        .map_or(f64::from(info.weight), |(_, v)| f64::from(*v));
+    let stem = 50.0 + (weight / 65.0).powi(2);
     descriptor.insert("StemV", Object::Real(stem.round()));
     descriptor.insert(file_key, file);
     let descriptor = store.add(Object::Dict(descriptor))?;
@@ -198,12 +316,16 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
     cid.insert("BaseFont", Name::from(base_font.as_str()));
     cid.insert("CIDSystemInfo", system);
     cid.insert("FontDescriptor", descriptor);
-    let widths: Vec<Object> = sub
+    let widths: BTreeMap<u16, f64> = sub
         .widths()
         .iter()
-        .map(|w| Object::Real((f64::from(*w) * scale).round()))
+        .enumerate()
+        .filter_map(|(new, w)| {
+            let new = GlyphId(u32::try_from(new).ok()?);
+            Some((code(new)?, (f64::from(*w) * scale).round()))
+        })
         .collect();
-    cid.insert("W", vec![Object::Int(0), Object::Array(widths)]);
+    cid.insert("W", width_array(&widths));
     if kind == Kind::TrueType {
         cid.insert("CIDToGIDMap", Name::from("Identity"));
     }
@@ -211,7 +333,9 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
 
     let to_unicode = store.add(Object::Stream(Stream {
         dict: Dict::new(),
-        raw: to_unicode_cmap(&sub).into_bytes().into(),
+        raw: to_unicode_cmap(sub.to_unicode().filter_map(|(g, t)| Some((code(g)?, t))))
+            .into_bytes()
+            .into(),
     }))?;
 
     let mut font = Dict::new();
@@ -222,7 +346,7 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
     font.insert("DescendantFonts", vec![Object::Ref(cid)]);
     font.insert("ToUnicode", to_unicode);
     let id = store.add(Object::Dict(font))?;
-    Ok(Embedded { id, glyph_map })
+    Ok(Embedded { id, codes })
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -231,39 +355,52 @@ enum Kind {
     Cff,
 }
 
-/// The union of the drawn glyphs' outline bounds, in design units.
-fn glyph_bbox(entry: &FontEntry, glyph_map: &BTreeMap<u16, u16>) -> Option<[f64; 4]> {
-    let instance = entry.instance.as_ref()?;
-    let mut bounds: Option<[f64; 4]> = None;
-    for old in glyph_map.keys() {
-        let Ok(path) = instance.path(GlyphId(u32::from(*old))) else {
-            continue;
-        };
-        for (x, y) in path.commands.iter().flat_map(points) {
-            let (x, y) = (f64::from(x), f64::from(y));
-            bounds = Some(match bounds {
-                None => [x, y, x, y],
-                Some([x0, y0, x1, y1]) => [x0.min(x), y0.min(y), x1.max(x), y1.max(y)],
-            });
+/// The `/W` array: one `c [w …]` entry per run of consecutive codes.
+fn width_array(widths: &BTreeMap<u16, f64>) -> Vec<Object> {
+    let mut out = Vec::new();
+    let mut run: Option<(u16, Vec<Object>)> = None;
+    let mut next = 0u32;
+    for (&c, &w) in widths {
+        match &mut run {
+            Some((_, ws)) if u32::from(c) == next => ws.push(Object::Real(w)),
+            _ => {
+                if let Some((start, ws)) = run.take() {
+                    out.push(Object::Int(i64::from(start)));
+                    out.push(Object::Array(ws));
+                }
+                run = Some((c, vec![Object::Real(w)]));
+            }
         }
+        next = u32::from(c) + 1;
     }
-    bounds
+    if let Some((start, ws)) = run {
+        out.push(Object::Int(i64::from(start)));
+        out.push(Object::Array(ws));
+    }
+    out
 }
 
-/// A path command's points, control points included (a slightly larger box
-/// than the outline's is still a valid `FontBBox`).
-fn points(command: &PathCommand) -> Vec<(f32, f32)> {
-    match *command {
-        PathCommand::MoveTo(x, y) | PathCommand::LineTo(x, y) => vec![(x, y)],
-        PathCommand::QuadTo(x1, y1, x, y) => vec![(x1, y1), (x, y)],
-        PathCommand::CurveTo(x1, y1, x2, y2, x, y) => vec![(x1, y1), (x2, y2), (x, y)],
-        _ => Vec::new(),
+/// What a face's name says of its position: `_wght700_wdth75`; empty at
+/// the default. Faces of one font at different positions differ in name,
+/// as viewers may share fonts by name.
+fn location_suffix(location: &Variations) -> String {
+    let mut out = String::new();
+    for (tag, value) in location.settings() {
+        let tag: String = tag
+            .to_bytes()
+            .iter()
+            .filter(|b| b.is_ascii_alphanumeric())
+            .map(|b| char::from(*b))
+            .collect();
+        let value = format!("{value}").replace('-', "m").replace('.', "p");
+        let _ = write!(out, "_{tag}{value}");
     }
+    out
 }
 
 /// Six capital letters naming this subset (ISO 32000-2 §9.9.2), derived
 /// from the font and its glyphs, so the same input gives the same tag.
-fn subset_tag(sub: &Subset, glyph_map: &BTreeMap<u16, u16>) -> String {
+fn subset_tag(sub: &Subset, codes: &BTreeMap<u16, u16>) -> String {
     // FNV-1a, 64-bit.
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     let mut feed = |bytes: &[u8]| {
@@ -273,7 +410,7 @@ fn subset_tag(sub: &Subset, glyph_map: &BTreeMap<u16, u16>) -> String {
         }
     };
     feed(&sub.data);
-    for old in glyph_map.keys() {
+    for old in codes.keys() {
         feed(&old.to_be_bytes());
     }
     (0..6)
@@ -299,13 +436,11 @@ fn postscript_name(name: Option<&str>) -> String {
     }
 }
 
-/// The `ToUnicode` CMap: each subset glyph ID to the text it stands for.
-fn to_unicode_cmap(sub: &Subset) -> String {
-    let entries: Vec<(u32, &str)> = sub
-        .to_unicode()
-        .filter(|(g, text)| g.0 <= 0xffff && !text.is_empty())
-        .map(|(g, text)| (g.0, text))
-        .collect();
+/// The `ToUnicode` CMap: each code to the text it stands for, in code
+/// order.
+fn to_unicode_cmap<'a>(entries: impl Iterator<Item = (u16, &'a str)>) -> String {
+    let mut entries: Vec<(u16, &str)> = entries.filter(|(_, text)| !text.is_empty()).collect();
+    entries.sort_by_key(|(c, _)| *c);
     let mut out = String::from(
         "/CIDInit /ProcSet findresource begin\n\
          12 dict begin\n\
@@ -348,11 +483,39 @@ mod tests {
     }
 
     #[test]
-    fn control_points_count_toward_bounds() {
+    fn widths_group_consecutive_codes() {
+        let widths: BTreeMap<u16, f64> =
+            [(0, 500.0), (1, 600.0), (5, 700.0), (6, 800.0), (9, 0.0)].into();
+        let r = |v: f64| Object::Real(v);
         assert_eq!(
-            points(&PathCommand::QuadTo(1.0, 2.0, 3.0, 4.0)),
-            [(1.0, 2.0), (3.0, 4.0)]
+            width_array(&widths),
+            [
+                Object::Int(0),
+                Object::Array(vec![r(500.0), r(600.0)]),
+                Object::Int(5),
+                Object::Array(vec![r(700.0), r(800.0)]),
+                Object::Int(9),
+                Object::Array(vec![r(0.0)]),
+            ]
         );
-        assert_eq!(points(&PathCommand::Close), []);
+        assert!(width_array(&BTreeMap::new()).is_empty());
+    }
+
+    #[test]
+    fn positions_name_their_face() {
+        assert_eq!(location_suffix(&Variations::new()), "");
+        let at = Variations::new()
+            .set(Tag::new(b"wght"), 700.0)
+            .set(Tag::new(b"slnt"), -10.5);
+        assert_eq!(location_suffix(&at), "_wght700_slntm10p5");
+    }
+
+    #[test]
+    fn to_unicode_is_in_code_order() {
+        let cmap = to_unicode_cmap([(7u16, "b"), (3, "a"), (9, "")].into_iter());
+        let a = cmap.find("<0003> <0061>").unwrap();
+        let b = cmap.find("<0007> <0062>").unwrap();
+        assert!(a < b);
+        assert!(cmap.contains("2 beginbfchar"));
     }
 }

@@ -1,9 +1,9 @@
 //! Images a scene draws, from the caller's registry, as PDF image XObjects.
 //!
-//! Decoding is `otf-pixels`' work. A JPEG it reads as 8-bit grey or RGB is
-//! embedded as it is (`DCTDecode`): its decoder refuses what PDF's would
-//! struggle with (CMYK, 12-bit, arithmetic coding, lossless), so a JPEG it
-//! opens is one any reader can. Anything else is decoded to 8-bit grey or
+//! Decoding is `otf-pixels`' work. A JPEG whose header it reads (8-bit,
+//! baseline or progressive Huffman: what every PDF reader decodes) is
+//! embedded as it is (`DCTDecode`), CMYK included; it refuses 12-bit,
+//! arithmetic and lossless JPEGs. Anything else is decoded to 8-bit grey or
 //! RGB and compressed with Flate; alpha, which `otf-pixels` keeps straight,
 //! becomes a soft mask (`/SMask`). Rows are the image's stored rows, as
 //! `otf-pixels` gives them: orientation is the caller's to apply.
@@ -12,9 +12,21 @@ use otf_2d_engine_scene::{ImageRef, Sampling};
 use otf_pdf_doc::Store;
 use otf_pdf_syntax::filters::flate_encode;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
-use otf_pixels::{EncodeOptions, Format, Image, PixelFormat};
+use otf_pixels::{EncodeOptions, Format, Image, JpegColour, PixelFormat, read_jpeg_header};
 
 use crate::{Error, Result};
+
+/// The colour space a JPEG is embedded in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum JpegSpace {
+    Gray,
+    Rgb,
+    /// CMYK, or YCCK (the reader undoes the transform); `inverted` when
+    /// Adobe stored the samples inverted.
+    Cmyk {
+        inverted: bool,
+    },
+}
 
 /// An image's pixels, ready to embed.
 #[derive(Debug)]
@@ -24,7 +36,7 @@ pub(crate) enum ImageData {
         bytes: Vec<u8>,
         width: u32,
         height: u32,
-        gray: bool,
+        space: JpegSpace,
     },
     /// Decoded 8-bit samples, rows packed, with alpha apart if it has any
     /// that is not opaque.
@@ -132,21 +144,29 @@ pub(crate) fn decode(image: Image) -> Result<ImageData> {
 /// Reads an encoded image: a JPEG `otf-pixels` reads as 8-bit grey or RGB is
 /// kept as it is; anything else is decoded.
 pub(crate) fn read_encoded(bytes: Vec<u8>) -> Result<ImageData> {
-    let image = Image::from_stream(std::io::Cursor::new(bytes.clone()))?;
-    let metadata = image.metadata()?;
-    if metadata.format == Format::Jpeg
-        && matches!(metadata.pixel, PixelFormat::Gray8 | PixelFormat::Rgb8)
-        && metadata.width > 0
-        && metadata.height > 0
-    {
+    if bytes.starts_with(&[0xff, 0xd8]) {
+        // A JPEG: embedded as it is when its header reads, else refused
+        // with the reason `otf-pixels` gives.
+        let header = read_jpeg_header(&bytes)?;
+        let space = match (header.colour, header.components) {
+            (JpegColour::Gray, 1) => JpegSpace::Gray,
+            (JpegColour::YCbCr | JpegColour::Rgb, 3) => JpegSpace::Rgb,
+            (JpegColour::Cmyk | JpegColour::Ycck, 4) => JpegSpace::Cmyk {
+                inverted: header.inverted(),
+            },
+            _ => return Err(Error::Unsupported("a JPEG with an unusual colour model")),
+        };
+        if header.bits_per_sample != 8 || header.width == 0 || header.height == 0 {
+            return Err(Error::Unsupported("a JPEG that is not 8-bit or is empty"));
+        }
         return Ok(ImageData::Jpeg {
+            width: header.width,
+            height: header.height,
+            space,
             bytes,
-            width: metadata.width,
-            height: metadata.height,
-            gray: metadata.pixel == PixelFormat::Gray8,
         });
     }
-    decode(image)
+    decode(Image::from_stream(std::io::Cursor::new(bytes))?)
 }
 
 /// Writes the XObjects `entry` was drawn as and returns them by name.
@@ -162,9 +182,26 @@ pub(crate) fn embed(
             bytes,
             width,
             height,
-            gray,
+            space,
         } => {
-            let mut d = header(*width, *height, *gray);
+            let mut d = header(
+                *width,
+                *height,
+                match space {
+                    JpegSpace::Gray => "DeviceGray",
+                    JpegSpace::Rgb => "DeviceRGB",
+                    JpegSpace::Cmyk { .. } => "DeviceCMYK",
+                },
+            );
+            if *space == (JpegSpace::Cmyk { inverted: true }) {
+                d.insert(
+                    "Decode",
+                    [1i64, 0, 1, 0, 1, 0, 1, 0]
+                        .iter()
+                        .map(|v| Object::Int(*v))
+                        .collect::<Vec<_>>(),
+                );
+            }
             d.insert("Filter", Name::from("DCTDecode"));
             (d, bytes.clone(), None)
         }
@@ -175,11 +212,15 @@ pub(crate) fn embed(
             color,
             alpha,
         } => {
-            let mut d = header(*width, *height, *gray);
+            let mut d = header(
+                *width,
+                *height,
+                if *gray { "DeviceGray" } else { "DeviceRGB" },
+            );
             d.insert("Filter", Name::from("FlateDecode"));
             let mask = match alpha {
                 Some(alpha) => {
-                    let mut m = header(*width, *height, true);
+                    let mut m = header(*width, *height, "DeviceGray");
                     m.insert("Filter", Name::from("FlateDecode"));
                     Some(store.add(Object::Stream(Stream {
                         dict: m,
@@ -211,16 +252,13 @@ pub(crate) fn embed(
     Ok(out)
 }
 
-fn header(width: u32, height: u32, gray: bool) -> Dict {
+fn header(width: u32, height: u32, space: &str) -> Dict {
     let mut d = Dict::new();
     d.insert("Type", Name::from("XObject"));
     d.insert("Subtype", Name::from("Image"));
     d.insert("Width", i64::from(width));
     d.insert("Height", i64::from(height));
-    d.insert(
-        "ColorSpace",
-        Name::from(if gray { "DeviceGray" } else { "DeviceRGB" }),
-    );
+    d.insert("ColorSpace", Name::from(space));
     d.insert("BitsPerComponent", 8i64);
     d
 }

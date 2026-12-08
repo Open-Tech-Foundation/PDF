@@ -23,12 +23,14 @@ versioning: [SemVer](https://semver.org/).
   radial gradients (pad, repeat, reflect; RGB, CMYK or spot stops) become
   shading patterns, with a soft mask where their alpha varies (D39), on
   fills, strokes and text. Images, from `add_image` (an `otf-pixels` image)
-  or `add_encoded_image` (a file; JPEGs embedded as they are), are drawn
-  or used as fill paints, with alpha as a soft mask (D40). Links
-  (`add_link`: URIs and pages) and bookmarks (`set_bookmarks`), given in
-  scene units and resolved when the document is finished (D41). Image
-  paints on
-  strokes and text, and variable-font coordinates, return
+  or `add_encoded_image` (a file; JPEGs, CMYK included, embedded as they
+  are), are drawn or used as fill paints, with alpha as a soft mask (D40,
+  D43). Links (`add_link`: URIs and pages) and bookmarks
+  (`set_bookmarks`), given in scene units and resolved when the document
+  is finished (D41). Variable fonts are drawn at each run's position, each
+  position embedded as a static instance, and CFF2 fonts as CFF (D42).
+  Image paints on strokes and text, and CID-keyed CFF fonts whose CIDs are
+  not their glyph IDs (most CJK OpenType fonts), return
   `Error::Unsupported`.
 - **otf-pdf:** The `write` module (feature `write`, on by default), with
   `otf-pixels` re-exported as `write::pixels`.
@@ -58,6 +60,7 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-font:** Embedded TrueType/OpenType cmaps are read through
   `otf-fonts-core` instead of `skrifa` (D34). Fonts in a `.ttc` collection
   now load (the first font is used).
+- `otf-fonts-*` 0.2 and `otf-pixels` 0.7.
 - `skrifa`, `read-fonts`, `harfrust` and `flate2` are no longer
   dependencies; `otf-compress` and `otf-fonts-core` are (D33, D34).
 - The minimum supported Rust version is 1.98.1, the same across the

@@ -6,13 +6,13 @@ use std::collections::BTreeMap;
 use otf_2d_engine_color::{ColorSpace, ProcessColor};
 use otf_2d_engine_geom::{Affine, Rect};
 use otf_2d_engine_scene::{
-    Cap, ClipElement, DrawItem, FillRule, FontRef, Glyph, GlyphRunView, ImageRef, Join,
-    OverprintMode, Paint, PaintColor, ResolvedScene, Sampling, StrokeView,
+    Cap, ClipElement, DrawItem, FillRule, Glyph, GlyphRunView, ImageRef, Join, OverprintMode,
+    Paint, PaintColor, ResolvedScene, Sampling, StrokeView,
 };
 use otf_pdf_syntax::{Dict, Name, Object, PdfString};
 
 use crate::content::{Content, num};
-use crate::fonts::{FontEntry, resource_name};
+use crate::fonts::{FontEntry, Fonts, resource_name};
 use crate::gradient::{self, Alpha, GradientInk, Placement};
 use crate::images::ImageEntry;
 use crate::resources::{GraphicsState, Mask, Resources, text_string};
@@ -20,7 +20,7 @@ use crate::{Error, Result};
 
 /// Writes pages into the writer's shared state.
 pub(crate) struct PageWriter<'w> {
-    pub fonts: &'w mut BTreeMap<FontRef, FontEntry>,
+    pub fonts: &'w mut Fonts,
     pub images: &'w mut BTreeMap<ImageRef, ImageEntry>,
     pub streams: &'w mut Vec<Content>,
     pub resources: &'w mut Resources,
@@ -71,7 +71,7 @@ enum Ink {
 
 impl<'w> PageWriter<'w> {
     pub fn new(
-        fonts: &'w mut BTreeMap<FontRef, FontEntry>,
+        fonts: &'w mut Fonts,
         images: &'w mut BTreeMap<ImageRef, ImageEntry>,
         streams: &'w mut Vec<Content>,
         resources: &'w mut Resources,
@@ -445,13 +445,8 @@ impl<'w> PageWriter<'w> {
         paint: &Paint,
         overprint: Option<OverprintMode>,
     ) -> Result<()> {
-        if !run.variations().is_empty() {
-            return Err(Error::Unsupported("variable font coordinates"));
-        }
         let handle = run.font();
-        if !self.fonts.contains_key(&handle) {
-            return Err(Error::MissingFont(handle));
-        }
+        let face = self.fonts.face(handle, run.variations())?;
         let glyphs: Vec<Glyph> = run.glyphs().collect();
         if glyphs.is_empty() {
             return Ok(());
@@ -479,13 +474,13 @@ impl<'w> PageWriter<'w> {
         );
         content.concat(transform);
         content.op(b"BT", Vec::new());
-        content.op(b"Tf", vec![Object::Name(resource_name(handle)), num(size)]);
+        content.op(b"Tf", vec![Object::Name(resource_name(face)), num(size)]);
         if bold {
             content.nums(b"Tr", &[2.0]);
             content.nums(b"w", &[f64::from(options.synthetic_bold) * size]);
         }
 
-        let Some(font) = self.fonts.get_mut(&handle) else {
+        let Some(font) = self.fonts.get_mut(face) else {
             return Err(Error::MissingFont(handle));
         };
         let segments = plan_text(font, &ids, run);
@@ -502,7 +497,7 @@ impl<'w> PageWriter<'w> {
             show(
                 content,
                 font,
-                handle,
+                face,
                 &glyphs,
                 &ids,
                 &segment.glyphs,
@@ -637,7 +632,7 @@ fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<S
 fn show(
     content: &mut Content,
     font: &FontEntry,
-    handle: FontRef,
+    face: usize,
     glyphs: &[Glyph],
     ids: &[u16],
     indices: &[usize],
@@ -653,7 +648,7 @@ fn show(
             array.push(Object::String(PdfString::hex(std::mem::take(string))));
         }
         if !array.is_empty() {
-            content.glyphs(handle, std::mem::take(array));
+            content.glyphs(face, std::mem::take(array));
         }
     };
     for &i in indices {

@@ -30,9 +30,11 @@
 //! become shading patterns (D39). Images come from the caller's registry
 //! through [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`]
 //! (D40). Links and bookmarks are added with [`PdfWriter::add_link`] and
-//! [`PdfWriter::set_bookmarks`] (D41); document info is set on the finished
-//! [`Document`] with `set_info`. What this version cannot write, such as image paints on strokes,
-//! is refused with [`Error::Unsupported`] rather than drawn wrong.
+//! [`PdfWriter::set_bookmarks`] (D41). Variable fonts are drawn at each
+//! run's position and CFF2 fonts embedded as CFF (D42). Document info is set
+//! on the finished [`Document`] with `set_info`. What this version cannot
+//! write, such as image paints on strokes, is refused with
+//! [`Error::Unsupported`] rather than drawn wrong.
 
 mod content;
 mod fonts;
@@ -54,7 +56,7 @@ use otf_pdf_doc::Document;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
 
 use crate::content::Content;
-use crate::fonts::FontEntry;
+use crate::fonts::Fonts;
 use crate::images::ImageEntry;
 pub use crate::links::{Bookmark, Target};
 use crate::links::{Link, PageSpace};
@@ -90,6 +92,8 @@ pub enum Error {
     InvalidPageSize,
     /// An image could not be read or decoded.
     Image(otf_pixels::PixelsError),
+    /// A glyph run has more variation coordinates than its font has axes.
+    InvalidVariations(FontRef),
     /// A link or bookmark names a page the document does not have.
     InvalidPage(usize),
     /// A link's area or point is not finite, or the area is empty.
@@ -114,6 +118,11 @@ impl fmt::Display for Error {
             Error::InvalidPageSize => write!(f, "the page size must be positive and finite"),
             Error::Image(e) => write!(f, "image: {e}"),
             Error::InvalidPage(page) => write!(f, "there is no page {page}"),
+            Error::InvalidVariations(font) => write!(
+                f,
+                "a glyph run gives font {} more variation coordinates than it has axes",
+                font.index()
+            ),
             Error::InvalidLink(why) => f.write_str(why),
             Error::MissingImage(image) => write!(f, "image {} was not added", image.index()),
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
@@ -185,7 +194,7 @@ struct PageRecord {
 /// once, with just the glyphs drawn.
 #[derive(Debug, Default)]
 pub struct PdfWriter {
-    fonts: BTreeMap<FontRef, FontEntry>,
+    fonts: Fonts,
     images: BTreeMap<ImageRef, ImageEntry>,
     links: Vec<Link>,
     bookmarks: Vec<Bookmark>,
@@ -203,9 +212,13 @@ impl PdfWriter {
 
     /// The font that glyph runs naming `handle` are drawn with: the same
     /// handle the caller's font registry gave the scene. Replaces a font
-    /// added before under the same handle.
+    /// added before under the same handle for runs drawn from now on.
+    ///
+    /// A variable font is drawn at each run's variations: the font's axes
+    /// in `fvar` order, in user-space units (`wght` 700). Each position a
+    /// document uses is embedded as its own static instance (D42).
     pub fn add_font(&mut self, handle: FontRef, font: otf_fonts_core::Font) {
-        self.fonts.insert(handle, FontEntry::new(font));
+        self.fonts.add(handle, font);
     }
 
     /// The image that image draws and image paints naming `handle` show:
@@ -306,15 +319,15 @@ impl PdfWriter {
         // Fonts first: subsetting renumbers glyphs, and the content streams
         // are rewritten with the new numbers.
         let mut font_objects = Dict::new();
-        for (handle, entry) in &self.fonts {
+        for (face, entry) in self.fonts.faces().iter().enumerate() {
             if entry.is_empty() {
                 continue;
             }
             let embedded = fonts::embed(store, entry)?;
             for stream in &mut self.streams {
-                stream.renumber_glyphs(*handle, &embedded.glyph_map);
+                stream.renumber_glyphs(face, &embedded.codes);
             }
-            font_objects.insert(fonts::resource_name(*handle), embedded.id);
+            font_objects.insert(fonts::resource_name(face), embedded.id);
         }
 
         let resources_id = store.allocate()?;

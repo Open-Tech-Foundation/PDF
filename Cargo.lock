@@ -422,9 +422,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c5d1c05cd8083fb56979e3742dd0d2784e5318bbf1aed7f99e58b3dcd206700b"
+checksum = "f9da6751377a68c4d3b6ba3fd5b5c779206edc0ee3d3a0f942f091f82bc669a6"
 dependencies = [
  "otf-fonts-core",
  "otf-fonts-layout",
@@ -435,18 +435,18 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-bundled"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0d98aea9f6f83138b8b96931c22ff238eedd7f86636964f2d4c8dbca5decc350"
+checksum = "ff45c6786f40fd7b997cf723b82af2af20c8bcafb890680f12c7307864c35d90"
 dependencies = [
  "otf-fonts-core",
 ]
 
 [[package]]
 name = "otf-fonts-core"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1cd05e16c7e0b062bb531300ea1504001e805877c645dfe102b2415798edc91a"
+checksum = "25c0f2c70083dceacc11977af0e276ced3b272710909d4370affdc39d5d7215b"
 dependencies = [
  "read-fonts",
  "skrifa",
@@ -454,9 +454,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-layout"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "49ba76f3e011f8dbfc3ba50a44d657a2bd3bb216366df2d1f12046b6cc0c5a9d"
+checksum = "532bded69dde18b2252cc9ebe0e0cb02b93f10f9de6ae171754be48906241131"
 dependencies = [
  "icu_properties",
  "icu_segmenter",
@@ -466,9 +466,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-shape"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "36b3bc2ea060fd2919bb32616eec1440388d4c8bb05ecc868ead88a92db1839b"
+checksum = "4a39661394f0361a855e8c97f14abf9a8fe2c5d7ab233e0634954199765f68de"
 dependencies = [
  "harfrust",
  "icu_properties",
@@ -480,9 +480,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-subset"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6dbb6e48de597b393fe32d06127c72871bf5c6ac8ab821469b5725627d69a7e0"
+checksum = "cc5219b9007f63f0ef5fe6a46c4caa90c4d4603d985a067cd2c7a1524bee827d"
 dependencies = [
  "otf-fonts-core",
  "read-fonts",
@@ -491,9 +491,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-woff"
-version = "0.1.0"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "64450a336102744297efa86407ba3906a1a980bd037d40524c3c8e789a83adc7"
+checksum = "4c14d014d9dce5058ba7cf40607f0be94a20673a84a5158047a8e99d361d2a09"
 dependencies = [
  "otf-compress 0.2.0",
 ]
@@ -586,9 +586,9 @@ dependencies = [
 
 [[package]]
 name = "otf-pixels"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "bace2864b112436d74b7acfb2f6fd19e1dd49770e53f6be471d775b6eed7a17d"
+checksum = "94fb6ba2fbc5aa7fa3af0a7b446c99938d7cdf2b77f33d254d48482603b39774"
 dependencies = [
  "otf-pixels-codec-jpeg",
  "otf-pixels-codec-png",
@@ -599,49 +599,44 @@ dependencies = [
 
 [[package]]
 name = "otf-pixels-codec-jpeg"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a0105407ec9b24630761d4c0208ea45fda23f85b86395660bb13bc03d0f55a57"
+checksum = "a85a18b4c5f0f7c7653c49e467db0c6f8282c0541ecffbd7adf29be8bcb1c42e"
 dependencies = [
  "otf-pixels-core",
 ]
 
 [[package]]
 name = "otf-pixels-codec-png"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "836bc7e3c11394378662f802f87ff6565a30adb87dde9a7fb6a4b6363775d14c"
+checksum = "4ac9a740808216f62208e69dd864c30bb2393cb513bfad50c15f56c993529a08"
 dependencies = [
- "otf-pixels-compress",
+ "otf-compress 0.3.0",
  "otf-pixels-core",
+ "otf-pixels-ops",
 ]
 
 [[package]]
 name = "otf-pixels-codec-raw"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aab9f79def9bd38ab1d604790370bc2adc2c6d06cf057f95b6de9c67e456f3f2"
+checksum = "93b50a992d132fe2180b9e98d6aa5c633e66beb5ddfad155d9883a10e4941595"
 dependencies = [
  "otf-pixels-core",
 ]
 
 [[package]]
-name = "otf-pixels-compress"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f394b41d3d54b951f227ee461e65935d7a53a78cbb1928ef539dd47526e4125b"
-
-[[package]]
 name = "otf-pixels-core"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6929d750206df67ce2f8d5bac5cf06fee0acd95a253b5dba3fa74ca5c9d932aa"
+checksum = "d422f8136d0f25eb7550a5701555ab937e6aeb3d69741ffd9e6d3a34d4ae4c97"
 
 [[package]]
 name = "otf-pixels-ops"
-version = "0.6.0"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1597db04c659880cd044afbba0fe590869854049daa9390b74ca53216f84c12"
+checksum = "bbafa7fb644cc9266fd519e8dcb50c14736999a1b9d5f7a6e93370a3683d94a0"
 dependencies = [
  "otf-pixels-core",
 ]

@@ -4,7 +4,6 @@
 use std::collections::BTreeMap;
 
 use otf_2d_engine_geom::{Affine, PathEl, Point};
-use otf_2d_engine_scene::FontRef;
 use otf_pdf_content::Operation;
 use otf_pdf_syntax::{Object, PdfString};
 
@@ -12,9 +11,9 @@ use otf_pdf_syntax::{Object, PdfString};
 #[derive(Debug, Default)]
 pub(crate) struct Content {
     pub ops: Vec<Operation>,
-    /// `TJ` operations whose strings hold original glyph IDs of a font, two
-    /// bytes each, to renumber once the font is subset.
-    glyph_ops: Vec<(usize, FontRef)>,
+    /// `TJ` operations whose strings hold original glyph IDs of a face, two
+    /// bytes each, to renumber once the face is subset.
+    glyph_ops: Vec<(usize, usize)>,
 }
 
 /// A real number operand.
@@ -42,8 +41,8 @@ impl Content {
     }
 
     /// A `TJ` whose strings are glyph IDs of `font`, to be renumbered.
-    pub fn glyphs(&mut self, font: FontRef, array: Vec<Object>) {
-        self.glyph_ops.push((self.ops.len(), font));
+    pub fn glyphs(&mut self, face: usize, array: Vec<Object>) {
+        self.glyph_ops.push((self.ops.len(), face));
         self.op(b"TJ", vec![Object::Array(array)]);
     }
 
@@ -90,8 +89,8 @@ impl Content {
     /// Replaces the original glyph IDs of `font` in its `TJ` strings with
     /// the subset's, through `map` (old → new; a glyph not in it becomes
     /// `.notdef`).
-    pub fn renumber_glyphs(&mut self, font: FontRef, map: &BTreeMap<u16, u16>) {
-        for (index, _) in self.glyph_ops.iter().filter(|(_, f)| *f == font) {
+    pub fn renumber_glyphs(&mut self, face: usize, map: &BTreeMap<u16, u16>) {
+        for (index, _) in self.glyph_ops.iter().filter(|(_, f)| *f == face) {
             let Some(op) = self.ops.get_mut(*index) else {
                 continue;
             };
@@ -171,10 +170,10 @@ mod tests {
     fn renumbers_only_its_font() {
         let mut c = Content::default();
         let s = |b: &[u8]| Object::String(PdfString::hex(b.to_vec()));
-        c.glyphs(FontRef(0), vec![s(&[0, 5, 0, 9]), num(-20.0), s(&[0, 7])]);
-        c.glyphs(FontRef(1), vec![s(&[0, 5])]);
+        c.glyphs(0, vec![s(&[0, 5, 0, 9]), num(-20.0), s(&[0, 7])]);
+        c.glyphs(1, vec![s(&[0, 5])]);
         let map = BTreeMap::from([(5, 1), (9, 2)]);
-        c.renumber_glyphs(FontRef(0), &map);
+        c.renumber_glyphs(0, &map);
         let Object::Array(first) = &c.ops[0].operands[0] else {
             panic!("not an array");
         };

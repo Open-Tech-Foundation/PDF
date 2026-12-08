@@ -148,7 +148,11 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
 | Content tags (role, alt, lang) | Marked content (`BDC`/`EMC`) |
 
-Not yet: image paints on strokes and text, and variable-font coordinates, which return
+A variable font is drawn at each glyph run's variations (the font's axes in
+`fvar` order, user-space: `wght` 700), each position embedded as a static
+instance; CFF2 fonts are embedded as CFF. Not yet: image paints on strokes
+and text, and CID-keyed CFF fonts whose CIDs are not their glyph IDs (most
+CJK OpenType/CFF fonts; TrueType CJK fonts work), which return
 `Error::Unsupported`. `Document::add_page` and `add_pages` add pages you
 build yourself.
 

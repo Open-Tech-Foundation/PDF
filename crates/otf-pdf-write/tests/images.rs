@@ -203,6 +203,70 @@ fn a_jpeg_is_embedded_as_it_is() {
     }
 }
 
+/// A CMYK fixture from `corpus/images` (`scripts/generate-test-images.py`):
+/// cyan, magenta (top), yellow, black (bottom).
+fn cmyk_fixture(name: &str) -> Vec<u8> {
+    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/images")
+        .join(name);
+    std::fs::read(path).unwrap()
+}
+
+/// Checks a CMYK JPEG is embedded unchanged in `DeviceCMYK`, with
+/// `decode` as its `/Decode`, and renders in its colours.
+fn check_cmyk(name: &str, decode: Option<Vec<Object>>) {
+    let file = cmyk_fixture(name);
+    let bytes = page(
+        |w| w.add_encoded_image(IMG, file.clone()).unwrap(),
+        |b| {
+            b.draw_image(IMG, Affine::scale(SIZE / 64.0), Sampling::Nearest, 1.0)
+                .unwrap();
+        },
+    )
+    .unwrap();
+    let doc = open(&bytes);
+    let (_, image) = &images(&doc)[0];
+    assert_eq!(
+        image.dict.get(b"ColorSpace"),
+        Some(&Object::Name("DeviceCMYK".into()))
+    );
+    assert_eq!(
+        image.dict.get(b"Filter"),
+        Some(&Object::Name("DCTDecode".into()))
+    );
+    assert_eq!(
+        image.dict.get(b"Decode"),
+        decode.map(Object::Array).as_ref()
+    );
+    assert_eq!(&image.raw[..], &file[..], "the JPEG's bytes, unchanged");
+    if let Some(r) = render(&bytes, name) {
+        // Process colours, as poppler converts DeviceCMYK.
+        for ((x, y), expected) in [
+            ((25, 25), [0, 172, 239]),
+            ((75, 25), [236, 0, 139]),
+            ((25, 75), [255, 241, 0]),
+            ((75, 75), [35, 31, 32]),
+        ] {
+            assert!(
+                near(r.at(x, y), expected, 16),
+                "{name} at ({x}, {y}): {:?}, not {expected:?}",
+                r.at(x, y)
+            );
+        }
+    }
+}
+
+#[test]
+fn an_adobe_cmyk_jpeg_is_embedded_inverted() {
+    let one_zero = [1, 0, 1, 0, 1, 0, 1, 0].map(Object::Int).to_vec();
+    check_cmyk("cmyk-adobe.jpg", Some(one_zero));
+}
+
+#[test]
+fn a_plain_cmyk_jpeg_is_embedded_as_stored() {
+    check_cmyk("cmyk-plain.jpg", None);
+}
+
 #[test]
 fn other_formats_are_decoded() {
     let png = quadrants()
@@ -345,4 +409,12 @@ fn refusals() {
         w.add_encoded_image(IMG, b"not an image".to_vec()),
         Err(Error::Image(_))
     ));
+    // A JPEG cut off before its frame, and one cut off inside it.
+    let whole = cmyk_fixture("cmyk-adobe.jpg");
+    for cut in [&whole[..2], &whole[..40]] {
+        assert!(matches!(
+            w.add_encoded_image(IMG, cut.to_vec()),
+            Err(Error::Image(_))
+        ));
+    }
 }
