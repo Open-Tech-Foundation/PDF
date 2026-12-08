@@ -73,10 +73,10 @@ rc4 = "0.1.0"
 x509-cert = "0.2.5"
 cms = "0.2.3"
 
-# Compression, from the ecosystem's compression project (D33): Flate,
+# Compression, from the ecosystem's compression project (D33): Flate, LZW,
 # RunLength and Brotli filters, and Flate on save. Formats are chosen by the
 # crate that uses it.
-otf-compress = { version = "0.2.0", default-features = false }
+otf-compress = { version = "0.3.0", default-features = false }
 
 # Images (from Phase 6), from crates.io (D14).
 otf-pixels = "0.5.0"

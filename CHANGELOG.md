@@ -16,10 +16,13 @@ versioning: [SemVer](https://semver.org/).
   saves use.
 
 ### Changed
-- **otf-pdf-syntax:** Flate, raw deflate and RunLength are decoded by
-  `otf-compress` instead of `flate2` and our own RunLength decoder (D33).
-  Limits and lenient repair are unchanged, except that a RunLength stream
-  cut off inside a run is now an error, without its decoded start.
+- **otf-pdf-syntax:** Flate, raw deflate, LZW and RunLength are decoded by
+  `otf-compress` 0.3 instead of `flate2` and our own LZW and RunLength
+  decoders (D33). Limits and lenient repair are unchanged, except that a
+  RunLength stream cut off inside a run, or an LZW stream with an invalid
+  code, is now an error without its decoded start. The one-shot LZW and
+  RunLength decoders are given a limit that already includes the
+  compression-ratio cap, so a bomb stops before it allocates.
 - **otf-pdf-doc:** Full saves compress with `otf-compress`. The compressed
   bytes differ from 0.2.0's, so output changes once; it is still
   deterministic.

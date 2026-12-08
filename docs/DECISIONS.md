@@ -161,9 +161,9 @@ Amends D30. Two sanitize categories rewrite page content: `hidden_layers` and `i
 ## D33: Compression from otf-compress
 Amends D2 and D13. `otf-compress` (the ecosystem's compression crate, pure Rust, every decoder bounded by an output limit) replaces `flate2`. `otf-pdf-syntax` uses its `deflate`, `runlength` and `brotli` features; `otf-pdf-doc` compresses through `filters::flate_encode`, so only the syntax crate names it.
 - Flate is decoded with its streaming zlib and raw-deflate decoders, fed 1 KiB of input at a time so `max_decoded_size` and `max_compression_ratio` are checked as output grows, and so a corrupt stream keeps what decoded before the failing piece (lenient mode, as before). Data after the zlib trailer is ignored, as before.
-- RunLength uses its one-shot decoder. A run cut off by the end of the data is now an error without the decoded start, a rare case the old decoder salvaged.
+- LZW and RunLength use its one-shot decoders, which cannot be checked as output grows; each is given the smaller of `max_decoded_size` and what `max_compression_ratio` allows for the input, so a bomb stops before it allocates and reports the limit it hit. A RunLength run cut off by the end of the data, or an invalid LZW code, is now an error without the decoded start, rare cases the old decoders salvaged.
 - `/BrotliDecode` (the PDF Association's extension, read only) uses its Brotli decoder, which wraps Dropbox's `brotli-decompressor`; that crate enters our tree through `otf-compress` and is accepted with it. Predictors apply as for Flate.
-- LZW stays ours: `otf-compress` ties early change to MSB-first bit order and cannot decode `/EarlyChange 0`. It moves when `otf-compress` can.
+- LZW, including `/EarlyChange 0`, comes from `otf-compress` 0.3 (`LzwDecoder::tiff().with_early_change`).
 - Saved output changes once, because the encoder differs; it stays deterministic. es-runtime's `flate2` pin no longer constrains this project.
 
 ## D34: Fonts from otf-fonts

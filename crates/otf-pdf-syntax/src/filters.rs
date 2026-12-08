@@ -4,14 +4,14 @@
 //! JBIG2, CCITT) are left encoded: decoding stops at the first of them and the
 //! rest of the chain is returned for the caller (the renderer, Phase 8).
 //!
-//! Flate, RunLength and Brotli come from `otf-compress` (DECISIONS.md D33);
-//! LZW, ASCIIHex, ASCII85 and the predictors are decoded here.
+//! Flate, LZW, RunLength and Brotli come from `otf-compress` (DECISIONS.md
+//! D33); ASCIIHex, ASCII85 and the predictors are decoded here.
 //!
 //! Every decoder enforces [`Limits::max_decoded_size`] and
 //! [`Limits::max_compression_ratio`] while it produces output, so a
 //! decompression bomb is stopped before it allocates, not after.
 
-use otf_compress::{ErrorKind, Level, ZlibStream, brotli, deflate, runlength};
+use otf_compress::{ErrorKind, Level, LzwDecoder, ZlibStream, brotli, deflate, runlength};
 
 use crate::diag::{DiagnosticKind, Diagnostics};
 use crate::error::{Error, Result};
@@ -265,8 +265,13 @@ struct FilterErrors {
 
 impl FilterErrors {
     fn map(&self, e: &otf_compress::Error) -> Error {
+        self.map_limit(e, LimitKind::DecodedSize)
+    }
+
+    /// As [`Self::map`], naming the limit a passed output limit stands for.
+    fn map_limit(&self, e: &otf_compress::Error, limit: LimitKind) -> Error {
         match e.kind() {
-            ErrorKind::LimitExceeded => Error::Limit(LimitKind::DecodedSize),
+            ErrorKind::LimitExceeded => Error::Limit(limit),
             ErrorKind::Truncated => Error::Filter(self.truncated),
             _ => Error::Filter(self.corrupt),
         }
@@ -307,91 +312,36 @@ fn brotli_decode(input: &[u8], out: &mut Output<'_>) -> Result<()> {
 }
 
 fn lzw(input: &[u8], early_change: bool, out: &mut Output<'_>) -> Result<()> {
-    const CLEAR: u16 = 256;
-    const EOD: u16 = 257;
-    // Each entry: (prefix code, last byte, length).
-    let mut table: Vec<(u16, u8, u32)> = (0..=255u16).map(|b| (u16::MAX, b as u8, 1)).collect();
-    table.push((0, 0, 0)); // CLEAR
-    table.push((0, 0, 0)); // EOD
-    let mut bits = 9u32;
-    let mut acc = 0u32;
-    let mut acc_bits = 0u32;
-    let mut prev: Option<u16> = None;
-    let mut scratch = Vec::new();
-
-    let reset = |table: &mut Vec<(u16, u8, u32)>| table.truncate(258);
-
-    for &byte in input {
-        acc = (acc << 8) | u32::from(byte);
-        acc_bits += 8;
-        while acc_bits >= bits {
-            let code = ((acc >> (acc_bits - bits)) & ((1 << bits) - 1)) as u16;
-            acc_bits -= bits;
-            acc &= (1 << acc_bits) - 1;
-            if code == CLEAR {
-                reset(&mut table);
-                bits = 9;
-                prev = None;
-                continue;
-            }
-            if code == EOD {
-                return Ok(());
-            }
-            let next = table.len() as u16;
-            let first_byte;
-            if usize::from(code) < table.len() {
-                expand(&table, code, &mut scratch);
-                first_byte = scratch.first().copied().unwrap_or(0);
-                out.extend(&scratch)?;
-            } else if code == next {
-                // The KwKwK case: the code being defined right now.
-                let Some(p) = prev else {
-                    return Err(Error::Filter("invalid LZW code"));
-                };
-                expand(&table, p, &mut scratch);
-                let first = scratch.first().copied().unwrap_or(0);
-                scratch.push(first);
-                first_byte = first;
-                out.extend(&scratch)?;
-            } else {
-                return Err(Error::Filter("invalid LZW code"));
-            }
-            if let Some(p) = prev
-                && table.len() < 4096
-            {
-                let len = table.get(usize::from(p)).map_or(0, |e| e.2) + 1;
-                table.push((p, first_byte, len));
-            }
-            prev = Some(code);
-            let threshold = table.len() + usize::from(early_change);
-            bits = match threshold {
-                0..=511 => 9,
-                512..=1023 => 10,
-                1024..=2047 => 11,
-                _ => 12,
-            };
+    let decoder = LzwDecoder::tiff().with_early_change(early_change);
+    let (limit, kind) = one_shot_limit(out);
+    let bytes = decoder.decode(input, limit).map_err(|e| {
+        FilterErrors {
+            truncated: "truncated LZW data",
+            corrupt: "invalid LZW code",
         }
-    }
-    // No EOD: tolerated, as by every reader.
-    Ok(())
+        .map_limit(&e, kind)
+    })?;
+    out.extend(&bytes)
 }
 
-/// Writes the bytes of `code` into `scratch`.
-fn expand(table: &[(u16, u8, u32)], code: u16, scratch: &mut Vec<u8>) {
-    scratch.clear();
-    let mut c = code;
-    // The chain length is bounded by the table size (4096).
-    for _ in 0..4096 {
-        let Some(&(prefix, byte, _)) = table.get(usize::from(c)) else {
-            break;
-        };
-        scratch.push(byte);
-        if prefix == u16::MAX {
-            break;
-        }
-        c = prefix;
-    }
-    scratch.reverse();
+/// The output limit for a one-shot decoder, which cannot be checked as it
+/// grows: the smaller of the size limit and what the ratio limit allows for
+/// this input, plus one byte so that passing it is detected, and which of
+/// the two it is.
+fn one_shot_limit(out: &Output<'_>) -> (usize, LimitKind) {
+    let ratio = out
+        .input_len
+        .saturating_mul(out.limits.max_compression_ratio)
+        .max(out.limits.ratio_floor);
+    let (limit, kind) = if ratio < out.limit {
+        (ratio, LimitKind::CompressionRatio)
+    } else {
+        (out.limit, LimitKind::DecodedSize)
+    };
+    (
+        usize::try_from(limit.saturating_add(1)).unwrap_or(usize::MAX),
+        kind,
+    )
 }
 
 fn ascii_hex(input: &[u8], out: &mut Output<'_>) -> Result<()> {
@@ -458,13 +408,13 @@ fn ascii85_group(group: &[u8; 5]) -> Result<[u8; 4]> {
 }
 
 fn run_length(input: &[u8], out: &mut Output<'_>) -> Result<()> {
-    // At most 128:1, under any ratio limit, so only the size limit applies.
-    let bytes = runlength::decompress(input, decoder_limit(out)).map_err(|e| {
+    let (limit, kind) = one_shot_limit(out);
+    let bytes = runlength::decompress(input, limit).map_err(|e| {
         FilterErrors {
             truncated: "truncated RunLength data",
             corrupt: "corrupt RunLength data",
         }
-        .map(&e)
+        .map_limit(&e, kind)
     })?;
     out.extend(&bytes)
 }
@@ -1027,6 +977,57 @@ mod tests {
         );
         assert!(
             matches!(err, Err(Error::Limit(LimitKind::DecodedSize))),
+            "{err:?}"
+        );
+    }
+
+    fn lzw_encode(data: &[u8], early_change: bool) -> Vec<u8> {
+        otf_compress::LzwEncoder::tiff()
+            .with_early_change(early_change)
+            .encode(data)
+    }
+
+    #[test]
+    fn lzw_early_change_0() {
+        let text = b"early change zero, early change zero ".repeat(200);
+        let mut params = Dict::new();
+        params.insert("EarlyChange", 0i64);
+        let f = Filter {
+            name: Name::from("LZWDecode"),
+            params: Some(params),
+        };
+        let encoded = lzw_encode(&text, false);
+        assert_eq!(run(&encoded, &[f]).unwrap().data, text);
+        // Read with the default (early change), the same bytes go wrong.
+        assert_ne!(
+            run(&encoded, &[filter("LZWDecode")]).map(|d| d.data).ok(),
+            Some(text)
+        );
+    }
+
+    #[test]
+    fn lzw_roundtrip_default() {
+        let text = b"LZW in PDF ".repeat(500);
+        assert_eq!(data(&lzw_encode(&text, true), "LZWDecode"), text);
+    }
+
+    #[test]
+    fn lzw_bomb_stops_at_ratio() {
+        let encoded = lzw_encode(&vec![b'z'; 8 << 20], true);
+        let limits = Limits {
+            max_compression_ratio: 10,
+            ratio_floor: 1024,
+            ..Limits::default()
+        };
+        let err = decode(
+            &encoded,
+            &[filter("LZWDecode")],
+            &limits,
+            Strictness::Lenient,
+            None,
+        );
+        assert!(
+            matches!(err, Err(Error::Limit(LimitKind::CompressionRatio))),
             "{err:?}"
         );
     }
