@@ -571,7 +571,8 @@ fn refuses_what_it_cannot_write() {
         w.add_scene(&scene, Size::new(f64::NAN, 10.0)),
         Err(Error::InvalidPageSize)
     ));
-    // Gradients are not written yet.
+    // A repeating radial gradient whose focal point is outside its circle
+    // (a cone) has no period to repeat over the page.
     let err = one_page(|b| {
         let stops = b
             .intern_stops(&[
@@ -579,11 +580,12 @@ fn refuses_what_it_cannot_write() {
                 otf_pdf_write::scene::ColorStop::new(1.0, Color::from_rgba8_hex(0xffffffff)),
             ])
             .unwrap();
-        let paint = Paint::LinearGradient {
-            start: Point::new(0.0, 0.0),
-            end: Point::new(10.0, 0.0),
+        let paint = Paint::RadialGradient {
+            center: Point::new(50.0, 50.0),
+            radius: 5.0,
+            focal: Some(Point::new(0.0, 0.0)),
             stops,
-            extend: Default::default(),
+            extend: otf_pdf_write::scene::Extend::Repeat,
         };
         b.fill(
             FillRule::NonZero,

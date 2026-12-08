@@ -143,10 +143,11 @@ let bytes = doc.save(&SaveOptions::default())?;
 | RGB (wide gamut converted to sRGB), CMYK, spot colours | `DeviceRGB`/`DeviceGray`, `DeviceCMYK`, `Separation` |
 | Alpha, overprint | `ExtGState` (`ca`/`CA`, `op`/`OP`, `OPM`) |
 | Layers: clip, opacity | `q`/clip/`Q`; transparency group for opacity |
+| Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask |
 | Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
 | Content tags (role, alt, lang) | Marked content (`BDC`/`EMC`) |
 
-Not yet: gradients, images and variable-font coordinates, which return
+Not yet: images and variable-font coordinates, which return
 `Error::Unsupported`. `Document::add_page` and `add_pages` add pages you
 build yourself.
 

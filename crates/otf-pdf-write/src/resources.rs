@@ -1,10 +1,11 @@
 //! The resources every page and form shares: graphics states, spot colour
-//! spaces and layer groups. One dictionary serves the whole document.
+//! spaces, gradient patterns, soft masks and layer groups. One dictionary
+//! serves the whole document.
 
 use std::collections::BTreeMap;
 
 use otf_pdf_doc::encode_text_string;
-use otf_pdf_syntax::{Dict, Name, Object, PdfString};
+use otf_pdf_syntax::{Dict, Name, ObjId, Object, PdfString};
 
 /// The graphics state a draw needs beyond colour: constant alpha and
 /// overprint. Keyed by bits so equal states share one `/ExtGState`.
@@ -20,6 +21,8 @@ pub(crate) struct GraphicsState {
     pub stroke_overprint: bool,
     /// Overprint mode 1 (`OPM 1`, nonzero) rather than 0.
     pub nonzero: bool,
+    /// A luminosity soft mask (`SMask`): an index into the masks.
+    pub soft_mask: Option<u32>,
 }
 
 impl GraphicsState {
@@ -30,6 +33,7 @@ impl GraphicsState {
         fill_overprint: false,
         stroke_overprint: false,
         nonzero: false,
+        soft_mask: None,
     };
 
     /// Whether this state differs from the page's starting one.
@@ -37,7 +41,7 @@ impl GraphicsState {
         *self == Self::OPAQUE
     }
 
-    fn to_dict(self) -> Dict {
+    fn to_dict(self, masks: &[ObjId]) -> Dict {
         let mut d = Dict::new();
         d.insert("Type", Name::from("ExtGState"));
         d.insert(
@@ -52,6 +56,16 @@ impl GraphicsState {
             d.insert("op", self.fill_overprint);
             d.insert("OP", self.stroke_overprint);
             d.insert("OPM", i64::from(self.nonzero));
+        }
+        if let Some(form) = self
+            .soft_mask
+            .and_then(|i| masks.get(usize::try_from(i).ok()?))
+        {
+            let mut mask = Dict::new();
+            mask.insert("Type", Name::from("Mask"));
+            mask.insert("S", Name::from("Luminosity"));
+            mask.insert("G", *form);
+            d.insert("SMask", mask);
         }
         d
     }
@@ -68,7 +82,7 @@ pub(crate) struct Separation {
 }
 
 impl Separation {
-    fn to_object(&self) -> Object {
+    pub(crate) fn to_object(&self) -> Object {
         let cmyk = self.full.len() == 4;
         let none: Vec<Object> = if cmyk {
             vec![Object::Real(0.0); 4]
@@ -107,11 +121,25 @@ pub(crate) struct Form {
     pub bbox: [f64; 4],
 }
 
+/// A luminosity soft mask: a `DeviceGray` shading of a gradient's alpha,
+/// drawn in a transparency group over the page.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Mask {
+    /// The shading, in the gradient's own space.
+    pub shading: Dict,
+    /// Gradient space → the space the mask is set in (scene units).
+    pub transform: [f64; 6],
+    /// The group's bounding box, in scene units.
+    pub bbox: [f64; 4],
+}
+
 /// The shared resource dictionary under construction.
 #[derive(Debug, Default)]
 pub(crate) struct Resources {
     states: BTreeMap<GraphicsState, String>,
     separations: Vec<(Separation, String)>,
+    patterns: Vec<(Dict, String)>,
+    masks: Vec<Mask>,
     forms: Vec<Form>,
 }
 
@@ -137,6 +165,34 @@ impl Resources {
         Name::from(name.as_str())
     }
 
+    /// The `/Pattern` name for `pattern`; equal patterns share one.
+    pub fn pattern(&mut self, pattern: Dict) -> Name {
+        if let Some((_, name)) = self.patterns.iter().find(|(p, _)| *p == pattern) {
+            return Name::from(name.as_str());
+        }
+        let name = format!("P{}", self.patterns.len());
+        self.patterns.push((pattern, name.clone()));
+        Name::from(name.as_str())
+    }
+
+    /// Registers a soft mask and returns its index, for
+    /// [`GraphicsState::soft_mask`]; equal masks share one.
+    pub fn mask(&mut self, mask: Mask) -> u32 {
+        let index = self
+            .masks
+            .iter()
+            .position(|m| *m == mask)
+            .unwrap_or_else(|| {
+                self.masks.push(mask);
+                self.masks.len() - 1
+            });
+        u32::try_from(index).unwrap_or(u32::MAX)
+    }
+
+    pub fn masks(&self) -> &[Mask] {
+        &self.masks
+    }
+
     /// Registers a layer group and returns its `/XObject` name.
     pub fn form(&mut self, content: usize, bbox: [f64; 4]) -> Name {
         let name = format!("X{}", self.forms.len());
@@ -152,8 +208,9 @@ impl Resources {
         &self.forms
     }
 
-    /// The resource dictionary, with the fonts and forms already made.
-    pub fn to_dict(&self, fonts: Dict, xobjects: Dict) -> Dict {
+    /// The resource dictionary, with the fonts, forms and mask groups
+    /// already made.
+    pub fn to_dict(&self, fonts: Dict, xobjects: Dict, masks: &[ObjId]) -> Dict {
         let mut d = Dict::new();
         if !fonts.is_empty() {
             d.insert("Font", fonts);
@@ -161,7 +218,7 @@ impl Resources {
         if !self.states.is_empty() {
             let mut states = Dict::new();
             for (state, name) in &self.states {
-                states.insert(name.as_str(), state.to_dict());
+                states.insert(name.as_str(), state.to_dict(masks));
             }
             d.insert("ExtGState", states);
         }
@@ -171,6 +228,13 @@ impl Resources {
                 spaces.insert(name.as_str(), separation.to_object());
             }
             d.insert("ColorSpace", spaces);
+        }
+        if !self.patterns.is_empty() {
+            let mut patterns = Dict::new();
+            for (pattern, name) in &self.patterns {
+                patterns.insert(name.as_str(), pattern.clone());
+            }
+            d.insert("Pattern", patterns);
         }
         if !xobjects.is_empty() {
             d.insert("XObject", xobjects);
@@ -205,14 +269,14 @@ mod tests {
 
     #[test]
     fn overprint_keys_only_when_set() {
-        let plain = GraphicsState::OPAQUE.to_dict();
+        let plain = GraphicsState::OPAQUE.to_dict(&[]);
         assert!(plain.get(b"op").is_none());
         let over = GraphicsState {
             fill_overprint: true,
             nonzero: true,
             ..GraphicsState::OPAQUE
         }
-        .to_dict();
+        .to_dict(&[]);
         assert_eq!(over.get(b"op"), Some(&Object::Bool(true)));
         assert_eq!(over.get(b"OP"), Some(&Object::Bool(false)));
         assert_eq!(over.get(b"OPM"), Some(&Object::Int(1)));
@@ -232,7 +296,7 @@ mod tests {
         };
         assert_eq!(cs[1], Object::Name(Name::from("Gold")));
         assert_eq!(cs[2], Object::Name(Name::from("DeviceCMYK")));
-        let dict = r.to_dict(Dict::new(), Dict::new());
+        let dict = r.to_dict(Dict::new(), Dict::new(), &[]);
         assert!(dict.get(b"ColorSpace").is_some());
         assert!(dict.get(b"Font").is_none());
     }

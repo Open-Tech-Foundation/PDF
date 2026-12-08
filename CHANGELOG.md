@@ -19,8 +19,11 @@ versioning: [SemVer](https://semver.org/).
   pages (D35, D37). Fills and strokes with curves kept, RGB, CMYK and spot
   colours, alpha and overprint, clipped and translucent layers, content
   tags as marked content, and glyph runs as subset Type0 fonts with
-  `ToUnicode` and `/ActualText`, so text extracts as written. Gradients,
-  images and variable-font coordinates return `Error::Unsupported`.
+  `ToUnicode` and `/ActualText`, so text extracts as written. Linear and
+  radial gradients (pad, repeat, reflect; RGB, CMYK or spot stops) become
+  shading patterns, with a soft mask where their alpha varies (D39), on
+  fills, strokes and text. Images and variable-font coordinates return
+  `Error::Unsupported`.
 - **otf-pdf:** The `write` module (feature `write`, on by default).
 - **otf-pdf-doc:** `Document::add_page` and `Document::add_pages`.
 

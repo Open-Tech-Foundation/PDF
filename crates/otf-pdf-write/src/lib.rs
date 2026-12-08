@@ -26,12 +26,13 @@
 //! # Ok(()) }
 //! ```
 //!
-//! Fonts are subset and embedded when the document is finished. Not yet
-//! written: gradients and images, which are refused with
-//! [`Error::Unsupported`] rather than drawn wrong.
+//! Fonts are subset and embedded when the document is finished. Gradients
+//! become shading patterns (D39). Not yet written: images, which are refused
+//! with [`Error::Unsupported`] rather than drawn wrong.
 
 mod content;
 mod fonts;
+mod gradient;
 mod page;
 mod resources;
 
@@ -201,12 +202,9 @@ impl PdfWriter {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return Err(Error::InvalidPageSize);
         }
-        let mut writer = page::PageWriter {
-            fonts: &mut self.fonts,
-            streams: &mut self.streams,
-            resources: &mut self.resources,
-        };
-        let content = writer.write(resolved, scale, height)?;
+        let mut writer =
+            page::PageWriter::new(&mut self.fonts, &mut self.streams, &mut self.resources);
+        let content = writer.write(resolved, scale, width, height)?;
         self.pages.push(PageRecord {
             content,
             size: (width * scale, height * scale),
@@ -266,7 +264,36 @@ impl PdfWriter {
             );
             xobjects.insert(form.name.as_str(), *id);
         }
-        let resources = self.resources.to_dict(font_objects, xobjects);
+        // Soft masks: a transparency group in DeviceGray whose luminosity is
+        // the gradient's alpha, drawn in the space the mask is set in.
+        let mut mask_ids = Vec::with_capacity(self.resources.masks().len());
+        for mask in self.resources.masks() {
+            let mut content = Content::default();
+            content.op(b"q", Vec::new());
+            content.nums(b"cm", &mask.transform);
+            content.op(b"sh", vec![Object::Name(Name::from("Sh0"))]);
+            content.op(b"Q", Vec::new());
+            let mut shadings = Dict::new();
+            shadings.insert("Sh0", mask.shading.clone());
+            let mut resources = Dict::new();
+            resources.insert("Shading", shadings);
+            let mut group = Dict::new();
+            group.insert("Type", Name::from("Group"));
+            group.insert("S", Name::from("Transparency"));
+            group.insert("CS", Name::from("DeviceGray"));
+            let mut dict = Dict::new();
+            dict.insert("Type", Name::from("XObject"));
+            dict.insert("Subtype", Name::from("Form"));
+            dict.insert("BBox", rect_array(mask.bbox));
+            dict.insert("Group", group);
+            dict.insert("Resources", resources);
+            let raw = write_content(&content.ops)?;
+            mask_ids.push(store.add(Object::Stream(Stream {
+                dict,
+                raw: raw.into(),
+            }))?);
+        }
+        let resources = self.resources.to_dict(font_objects, xobjects, &mask_ids);
         store.set(resources_id, Object::Dict(resources));
 
         let mut pages = Vec::with_capacity(self.pages.len());

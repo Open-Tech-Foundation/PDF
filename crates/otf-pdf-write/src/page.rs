@@ -13,7 +13,8 @@ use otf_pdf_syntax::{Dict, Name, Object, PdfString};
 
 use crate::content::{Content, num};
 use crate::fonts::{FontEntry, resource_name};
-use crate::resources::{GraphicsState, Resources, Separation, text_string};
+use crate::gradient::{self, Alpha, GradientInk, Placement};
+use crate::resources::{GraphicsState, Mask, Resources, text_string};
 use crate::{Error, Result};
 
 /// Writes pages into the writer's shared state.
@@ -21,6 +22,23 @@ pub(crate) struct PageWriter<'w> {
     pub fonts: &'w mut BTreeMap<FontRef, FontEntry>,
     pub streams: &'w mut Vec<Content>,
     pub resources: &'w mut Resources,
+    /// Scene units → the page's default space, and the page in scene units;
+    /// set by [`write`](Self::write).
+    page_base: Affine,
+    page: Rect,
+    /// Whether items are being written into a layer's form rather than the
+    /// page stream. A pattern maps to its parent stream's space: the
+    /// page's default space, or the form's, which is scene units.
+    in_form: bool,
+}
+
+/// What a draw's paint needs from the graphics state.
+#[derive(Debug, Default, Clone, Copy)]
+struct InkAlpha {
+    /// Constant alpha, when not opaque.
+    alpha: Option<f32>,
+    /// A soft mask, for a gradient whose alpha varies.
+    mask: Option<u32>,
 }
 
 /// A layer open while its items are written.
@@ -50,18 +68,38 @@ enum Ink {
 }
 
 impl<'w> PageWriter<'w> {
-    /// Writes `resolved` as a page `height` units tall at `scale` points per
-    /// unit and returns its stream index.
+    pub fn new(
+        fonts: &'w mut BTreeMap<FontRef, FontEntry>,
+        streams: &'w mut Vec<Content>,
+        resources: &'w mut Resources,
+    ) -> Self {
+        Self {
+            fonts,
+            streams,
+            resources,
+            page_base: Affine::IDENTITY,
+            page: Rect::new(0.0, 0.0, 0.0, 0.0),
+            in_form: false,
+        }
+    }
+
+    /// Writes `resolved` as a page `width` × `height` units at `scale`
+    /// points per unit and returns its stream index.
     pub fn write(
         &mut self,
         resolved: &ResolvedScene<'_>,
         scale: f64,
+        width: f64,
         height: f64,
     ) -> Result<usize> {
         let mut stack: Vec<(Content, Layer)> = Vec::new();
         let mut current = Content::default();
         // Scene units, y down, origin top-left → PDF points, y up.
-        current.nums(b"cm", &[scale, 0.0, 0.0, -scale, 0.0, height * scale]);
+        let base = [scale, 0.0, 0.0, -scale, 0.0, height * scale];
+        current.nums(b"cm", &base);
+        self.page_base = Affine::new(base);
+        self.page = Rect::new(0.0, 0.0, width, height);
+        self.in_form = false;
 
         for item in resolved.items() {
             match item {
@@ -74,8 +112,8 @@ impl<'w> PageWriter<'w> {
                     ..
                 } => {
                     current.op(b"q", Vec::new());
-                    let alpha = self.set_ink(&mut current, resolved, &paint, false)?;
-                    self.set_state(&mut current, alpha, None, overprint, false);
+                    let ink = self.set_ink(&mut current, resolved, &paint, false, transform)?;
+                    self.set_state(&mut current, ink.alpha, None, ink.mask, overprint, false);
                     current.path(path.elements(), transform);
                     current.op(
                         if rule == FillRule::EvenOdd {
@@ -96,8 +134,8 @@ impl<'w> PageWriter<'w> {
                     ..
                 } => {
                     current.op(b"q", Vec::new());
-                    let alpha = self.set_ink(&mut current, resolved, &paint, true)?;
-                    self.set_state(&mut current, None, alpha, overprint, true);
+                    let ink = self.set_ink(&mut current, resolved, &paint, true, transform)?;
+                    self.set_state(&mut current, None, ink.alpha, ink.mask, overprint, true);
                     current.concat(transform);
                     stroke_style(&mut current, &style);
                     current.path(path.elements(), Affine::IDENTITY);
@@ -147,6 +185,7 @@ impl<'w> PageWriter<'w> {
                                 clip,
                             },
                         ));
+                        self.in_form = true;
                     }
                 }
                 DrawItem::EndLayer { .. } => match stack.pop() {
@@ -160,6 +199,9 @@ impl<'w> PageWriter<'w> {
                         },
                     )) => {
                         let group = std::mem::replace(&mut current, parent);
+                        self.in_form = stack
+                            .iter()
+                            .any(|(_, layer)| matches!(layer, Layer::Group { .. }));
                         let index = self.streams.len();
                         self.streams.push(group);
                         let bbox = [bounds.x0, bounds.y0, bounds.x1, bounds.y1];
@@ -214,24 +256,56 @@ impl<'w> PageWriter<'w> {
         Ok(index)
     }
 
-    /// Sets the fill (or stroke) colour for `paint` and returns its alpha
-    /// when it is not opaque.
+    /// Sets the fill (or stroke) colour for `paint`, a draw under
+    /// `transform`, and returns what it needs from the graphics state.
     fn set_ink(
         &mut self,
         content: &mut Content,
         resolved: &ResolvedScene<'_>,
         paint: &Paint,
         stroke: bool,
-    ) -> Result<Option<f32>> {
-        let Paint::Solid(color) = paint else {
-            return Err(match paint {
-                Paint::Image { .. } => Error::Unsupported("image paints"),
-                _ => Error::Unsupported("gradient paints"),
-            });
-        };
-        let (ink, alpha) = self.ink(resolved, *color)?;
+        transform: Affine,
+    ) -> Result<InkAlpha> {
         let op =
             |fill: &'static [u8], stroke_op: &'static [u8]| if stroke { stroke_op } else { fill };
+        let color = match paint {
+            Paint::Solid(color) => *color,
+            Paint::Image { .. } => return Err(Error::Unsupported("image paints")),
+            _ => {
+                let placement = Placement {
+                    transform,
+                    base: if self.in_form {
+                        Affine::IDENTITY
+                    } else {
+                        self.page_base
+                    },
+                    page: self.page,
+                };
+                match gradient::gradient(resolved, paint, &placement)? {
+                    GradientInk::Solid(color) => color,
+                    GradientInk::Pattern { pattern, alpha, .. } => {
+                        let name = self.resources.pattern(pattern);
+                        content.op(op(b"cs", b"CS"), vec![Object::Name(Name::from("Pattern"))]);
+                        content.op(op(b"scn", b"SCN"), vec![Object::Name(name)]);
+                        return Ok(match alpha {
+                            Alpha::Constant(a) => InkAlpha {
+                                alpha: (a < 1.0).then_some(a.max(0.0)),
+                                mask: None,
+                            },
+                            Alpha::Mask(shading) => InkAlpha {
+                                alpha: None,
+                                mask: Some(self.resources.mask(Mask {
+                                    shading,
+                                    transform: transform.as_coefficients(),
+                                    bbox: [self.page.x0, self.page.y0, self.page.x1, self.page.y1],
+                                })),
+                            },
+                        });
+                    }
+                }
+            }
+        };
+        let (ink, alpha) = self.ink(resolved, color)?;
         match ink {
             Ink::Gray(g) => content.nums(op(b"g", b"G"), &[g]),
             Ink::Rgb(c) => content.nums(op(b"rg", b"RG"), &c),
@@ -241,7 +315,10 @@ impl<'w> PageWriter<'w> {
                 content.nums(op(b"scn", b"SCN"), &[tint]);
             }
         }
-        Ok((alpha < 1.0).then_some(alpha.max(0.0)))
+        Ok(InkAlpha {
+            alpha: (alpha < 1.0).then_some(alpha.max(0.0)),
+            mask: None,
+        })
     }
 
     /// A solid colour as PDF writes it, and its alpha.
@@ -256,38 +333,28 @@ impl<'w> PageWriter<'w> {
                 let name = resolved
                     .spot_name(spot)
                     .ok_or(Error::Unsupported("a spot colour without a name"))?;
-                let (alt, alpha) = process_ink(alternate);
-                let tint = tint.clamp(0.0, 1.0);
-                // The tint transform is linear from no ink to the colour at
-                // full tint, which is the alternate at this tint scaled up.
-                let full = |none: f64, at: f64| {
-                    if tint > 0.0 {
-                        (none + (at - none) / f64::from(tint)).clamp(0.0, 1.0) as f32
-                    } else {
-                        none as f32
-                    }
+                let (_, alpha) = process_ink(alternate);
+                let tint = if tint.is_nan() {
+                    0.0
+                } else {
+                    tint.clamp(0.0, 1.0)
                 };
-                let full: Vec<f32> = match alt {
-                    Ink::Cmyk(c) => c.iter().map(|v| full(0.0, *v)).collect(),
-                    Ink::Rgb(c) => c.iter().map(|v| full(1.0, *v)).collect(),
-                    Ink::Gray(g) => vec![full(1.0, g); 3],
-                    Ink::Spot(..) => return Err(Error::Unsupported("a spot colour's alternate")),
-                };
-                let space = self.resources.separation(Separation {
-                    name: name.to_owned(),
-                    full,
-                });
+                let space = self
+                    .resources
+                    .separation(gradient::separation(name, tint, alternate)?);
                 (Ink::Spot(space, f64::from(tint)), alpha)
             }
         })
     }
 
-    /// Writes `gs` for alpha and overprint, if the draw needs either.
+    /// Writes `gs` for alpha, a soft mask and overprint, if the draw needs
+    /// any.
     fn set_state(
         &mut self,
         content: &mut Content,
         fill_alpha: Option<f32>,
         stroke_alpha: Option<f32>,
+        soft_mask: Option<u32>,
         overprint: Option<OverprintMode>,
         stroke: bool,
     ) {
@@ -297,6 +364,7 @@ impl<'w> PageWriter<'w> {
             fill_overprint: overprint.is_some() && !stroke,
             stroke_overprint: overprint.is_some() && stroke,
             nonzero: overprint == Some(OverprintMode::Nonzero),
+            soft_mask,
         };
         if !state.is_default() {
             let name = self.resources.state(state);
@@ -335,12 +403,19 @@ impl<'w> PageWriter<'w> {
         let size = f64::from(run.size());
 
         content.op(b"q", Vec::new());
-        let alpha = self.set_ink(content, resolved, paint, false)?;
+        let ink = self.set_ink(content, resolved, paint, false, transform)?;
         let bold = options.synthetic_bold > 0.0;
         if bold {
-            self.set_ink(content, resolved, paint, true)?;
+            self.set_ink(content, resolved, paint, true, transform)?;
         }
-        self.set_state(content, alpha, alpha.filter(|_| bold), overprint, false);
+        self.set_state(
+            content,
+            ink.alpha,
+            ink.alpha.filter(|_| bold),
+            ink.mask,
+            overprint,
+            false,
+        );
         content.concat(transform);
         content.op(b"BT", Vec::new());
         content.op(b"Tf", vec![Object::Name(resource_name(handle)), num(size)]);
