@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
 ### Added
 - **otf-pdf-syntax:** The `/BrotliDecode` filter (the PDF Association's Brotli
   extension), with predictors as for Flate. `Brotli-Prototype-FileA.pdf` now
