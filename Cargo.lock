@@ -422,9 +422,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f9da6751377a68c4d3b6ba3fd5b5c779206edc0ee3d3a0f942f091f82bc669a6"
+checksum = "f8db3e8de94893d49f4cbfc8dd8cbb3564352dc08bdf95a7b22b2381633a2500"
 dependencies = [
  "otf-fonts-core",
  "otf-fonts-layout",
@@ -435,18 +435,18 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-bundled"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ff45c6786f40fd7b997cf723b82af2af20c8bcafb890680f12c7307864c35d90"
+checksum = "55453d08dbe4e58774d244eba6747c2775e54e4fdc0a6c2ebdc3444a809176c0"
 dependencies = [
  "otf-fonts-core",
 ]
 
 [[package]]
 name = "otf-fonts-core"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25c0f2c70083dceacc11977af0e276ced3b272710909d4370affdc39d5d7215b"
+checksum = "e4331af430be8a53ffaa113687a77634d39a12a5c60896237a7daf15db7d4da7"
 dependencies = [
  "read-fonts",
  "skrifa",
@@ -454,9 +454,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-layout"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "532bded69dde18b2252cc9ebe0e0cb02b93f10f9de6ae171754be48906241131"
+checksum = "b376bbf188ce547b2d5d46b65ac8828c4e03aefba71688bcf9de42e6eccb620d"
 dependencies = [
  "icu_properties",
  "icu_segmenter",
@@ -466,9 +466,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-shape"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a39661394f0361a855e8c97f14abf9a8fe2c5d7ab233e0634954199765f68de"
+checksum = "fa900d2e3173603578bf142f60ec070d761d918951f092c5965c3fc18e177dd3"
 dependencies = [
  "harfrust",
  "icu_properties",
@@ -480,9 +480,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-subset"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "cc5219b9007f63f0ef5fe6a46c4caa90c4d4603d985a067cd2c7a1524bee827d"
+checksum = "12328d4057158d4b8811a03f258aa536728b656bbee99c9cccceb5c4f3e8a136"
 dependencies = [
  "otf-fonts-core",
  "read-fonts",
@@ -491,9 +491,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-woff"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4c14d014d9dce5058ba7cf40607f0be94a20673a84a5158047a8e99d361d2a09"
+checksum = "860c3645edbb985d314a4177b2ec28df897f76b180e4b3b95fb513f777b8d17c"
 dependencies = [
  "otf-compress 0.2.0",
 ]

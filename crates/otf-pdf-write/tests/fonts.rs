@@ -168,17 +168,45 @@ fn scratch(name: &str, bytes: &[u8]) -> Option<PathBuf> {
     Some(path)
 }
 
-/// Page `page` (1-based) rendered in grey at 72 dpi, if `pdftoppm` is
+/// The renderers a page is checked with: poppler, and Ghostscript, which
+/// read fonts differently enough that a page must look right in both.
+#[derive(Debug, Clone, Copy)]
+enum Renderer {
+    Poppler,
+    Ghostscript,
+}
+
+/// Page `page` (1-based) rendered in grey at 72 dpi, if the renderer is
 /// installed.
 fn render(bytes: &[u8], page: usize, name: &str) -> Option<Vec<u8>> {
+    render_with(Renderer::Poppler, bytes, page, name)
+}
+
+fn render_with(renderer: Renderer, bytes: &[u8], page: usize, name: &str) -> Option<Vec<u8>> {
     let path = scratch(name, bytes)?;
     let page = page.to_string();
-    let out = Command::new("pdftoppm")
-        .args(["-r", "72", "-gray", "-singlefile", "-f", &page, "-l", &page])
-        .arg(&path)
-        .output()
-        .ok()?;
-    assert!(out.status.success(), "pdftoppm failed on {name}");
+    let out = match renderer {
+        Renderer::Poppler => Command::new("pdftoppm")
+            .args(["-r", "72", "-gray", "-singlefile", "-f", &page, "-l", &page])
+            .arg(&path)
+            .output(),
+        Renderer::Ghostscript => Command::new("gs")
+            .args([
+                "-q",
+                "-dNOPAUSE",
+                "-dBATCH",
+                "-dSAFER",
+                "-sDEVICE=pgmraw",
+                "-r72",
+            ])
+            .arg(format!("-dFirstPage={page}"))
+            .arg(format!("-dLastPage={page}"))
+            .args(["-sOutputFile=-"])
+            .arg(&path)
+            .output(),
+    }
+    .ok()?;
+    assert!(out.status.success(), "{renderer:?} failed on {name}");
     // Binary PGM: "P5\n<w> <h>\n255\n" then one byte a pixel.
     let data = out.stdout;
     let mut fields = 0;
@@ -223,20 +251,42 @@ fn compare(a: &[u8], b: &[u8]) -> (usize, usize) {
     (ink, differ)
 }
 
-/// Checks page `page` of `pdf` draws what the outlines draw.
+/// Checks page `page` of `pdf` draws what the outlines draw, in each
+/// renderer that is installed.
 fn assert_draws_outlines(pdf: &[u8], page: usize, outlines: &[u8], name: &str) {
-    let (Some(text), Some(shape)) = (
-        render(pdf, page, &format!("{name}.pdf")),
-        render(outlines, 1, &format!("{name}-outlines.pdf")),
-    ) else {
-        return;
-    };
-    let (ink, differ) = compare(&text, &shape);
-    assert!(ink > 1000, "{name}: almost nothing drawn ({ink} pixels)");
-    assert!(
-        differ * 50 < ink,
-        "{name}: {differ} of {ink} inked pixels differ from the outlines"
-    );
+    for renderer in [Renderer::Poppler, Renderer::Ghostscript] {
+        let (Some(text), Some(shape)) = (
+            render_with(renderer, pdf, page, &format!("{name}.pdf")),
+            render_with(renderer, outlines, 1, &format!("{name}-outlines.pdf")),
+        ) else {
+            continue;
+        };
+        let (ink, differ) = compare(&text, &shape);
+        assert!(
+            ink > 1000,
+            "{name} in {renderer:?}: almost nothing drawn ({ink} pixels)"
+        );
+        assert!(
+            differ * 50 < ink,
+            "{name} in {renderer:?}: {differ} of {ink} inked pixels differ from the outlines"
+        );
+    }
+}
+
+/// The `/Subtype` of each embedded font program (`FontFile3`).
+fn program_subtypes(doc: &Document) -> Vec<String> {
+    cid_fonts(doc)
+        .iter()
+        .filter_map(|(_, _, descriptor)| {
+            let Object::Stream(s) = doc.store().resolve(descriptor.get(b"FontFile3")?) else {
+                return None;
+            };
+            let Some(Object::Name(n)) = s.dict.get(b"Subtype") else {
+                return None;
+            };
+            Some(String::from_utf8_lossy(n.as_bytes()).into_owned())
+        })
+        .collect()
 }
 
 fn pdftotext(bytes: &[u8], name: &str) -> Option<String> {
@@ -302,17 +352,33 @@ fn bbox(descriptor: &Dict) -> Vec<f64> {
 const JAPANESE: &str = "日本語のテキスト、漢字とかな。";
 const LATIN: &str = "Hamburgefonstiv ÉéÀàÖöÑñ";
 
-/// A CID-keyed CFF font whose CIDs are not its glyph IDs is refused until
-/// it can be embedded as bare CFF: poppler and Ghostscript read the
-/// OpenType-wrapped form differently, one by glyph ID and one by CID
-/// (D42).
+/// A CID-keyed CFF font whose CIDs are not its glyph IDs (most CJK
+/// OpenType fonts) is embedded as bare CFF and written by CID, which
+/// poppler and Ghostscript both read; wrapped in OpenType they disagree
+/// (D42, D44).
 #[test]
-fn cjk_cff_fonts_wait_for_bare_cff() {
+fn cjk_cff_fonts_are_written_by_cid() {
     let jp = font("NotoSansJP-Subset.otf");
     let mut w = PdfWriter::new();
     w.add_font(FontRef(0), jp.clone());
     text_page(&mut w, &jp, &[], JAPANESE);
-    assert!(matches!(w.finish(), Err(Error::Unsupported(_))));
+    let pdf = save(w);
+
+    let doc = open(&pdf);
+    let fonts = cid_fonts(&doc);
+    assert_eq!(fonts.len(), 1);
+    let (_, cid, _) = &fonts[0];
+    assert!(
+        matches!(cid.get(b"Subtype"), Some(Object::Name(n)) if n.as_bytes() == b"CIDFontType0")
+    );
+    assert!(cid.get(b"CIDToGIDMap").is_none());
+    assert_eq!(program_subtypes(&doc), ["CIDFontType0C"]);
+
+    assert_eq!(extracted(&pdf).trim(), JAPANESE);
+    if let Some(text) = pdftotext(&pdf, "cjk.pdf") {
+        assert_eq!(text.trim(), JAPANESE);
+    }
+    assert_draws_outlines(&pdf, 1, &outline_page(&jp, &[], JAPANESE), "cjk");
 }
 
 #[test]
@@ -418,6 +484,8 @@ fn cff2_fonts_are_embedded_as_cff() {
         );
         assert!(descriptor.get(b"FontFile3").is_some());
     }
+    // Instanced CFF2 is CID-keyed (CID = glyph ID), so bare CFF too.
+    assert_eq!(program_subtypes(&doc), ["CIDFontType0C", "CIDFontType0C"]);
     assert_eq!(extracted(&pdf).matches("Hamburgefonstiv").count(), 2);
     assert_draws_outlines(
         &pdf,

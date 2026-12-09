@@ -29,8 +29,8 @@ versioning: [SemVer](https://semver.org/).
   (`set_bookmarks`), given in scene units and resolved when the document
   is finished (D41). Variable fonts are drawn at each run's position, each
   position embedded as a static instance, and CFF2 fonts as CFF (D42).
-  Image paints on strokes and text, and CID-keyed CFF fonts whose CIDs are
-  not their glyph IDs (most CJK OpenType fonts), return
+  CID-keyed CFF fonts (most CJK OpenType fonts) are embedded as bare CFF
+  and written by CID (D44). Image paints on strokes and text return
   `Error::Unsupported`.
 - **otf-pdf:** The `write` module (feature `write`, on by default), with
   `otf-pixels` re-exported as `write::pixels`.
@@ -60,7 +60,7 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-font:** Embedded TrueType/OpenType cmaps are read through
   `otf-fonts-core` instead of `skrifa` (D34). Fonts in a `.ttc` collection
   now load (the first font is used).
-- `otf-fonts-*` 0.2 and `otf-pixels` 0.7.
+- `otf-fonts-*` 0.3 and `otf-pixels` 0.7.
 - The workspace no longer declares the 12 signature-phase crypto crates
   (`rsa`, `p256`, `x509-cert`, `cms`, …) that no crate uses yet; Phase 5 adds
   them back at the versions noted in `Cargo.toml`.

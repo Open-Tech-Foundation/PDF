@@ -70,22 +70,24 @@ impl Fonts {
     }
 }
 
-/// `coords` as a location, with axes at their default left out and values
+/// `coords` as a location (read by `otf-fonts`: the font's axes in `fvar`
+/// order, user-space), with axes at their default left out and values
 /// clamped to their axis, so equal positions are one face; `None` when
-/// there are more coordinates than axes.
+/// `otf-fonts` refuses the coordinates (more than the font has axes).
 fn location(font: &Font, coords: &[f32]) -> Option<Variations> {
+    let given = Variations::from_coordinates(font, coords).ok()?;
     let axes = font.info().axes;
-    if coords.len() > axes.len() {
-        return None;
-    }
-    let mut location = Variations::new();
-    for (axis, value) in axes.iter().zip(coords) {
-        let value = value.clamp(axis.min.min(axis.max), axis.max.max(axis.min));
-        if value != axis.default {
-            location = location.set(axis.tag, value);
-        }
-    }
-    Some(location)
+    Some(
+        given
+            .settings()
+            .iter()
+            .filter_map(|(tag, value)| {
+                let axis = axes.iter().find(|a| a.tag == *tag)?;
+                let value = value.clamp(axis.min.min(axis.max), axis.max.max(axis.min));
+                (value != axis.default).then_some((*tag, value))
+            })
+            .collect(),
+    )
 }
 
 /// A font at one variable-font position, and what it has drawn so far.
@@ -207,20 +209,6 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
         };
         u16::try_from(code).ok()
     };
-    // Codes are CIDs, as the spec says; but poppler, which Linux viewers use,
-    // reads an OpenType-wrapped CFF font by glyph ID. Until otf-fonts gives
-    // the bare CFF table (`CIDFontType0C`), a font whose CIDs are not its
-    // glyph IDs is refused rather than shown blank (D42).
-    if sub.is_cid_keyed()
-        && sub
-            .glyph_map()
-            .iter()
-            .any(|(_, new)| sub.cid(*new) != Some(new.0))
-    {
-        return Err(Error::Unsupported(
-            "CID-keyed CFF fonts whose CIDs are not their glyph IDs, such as most CJK OpenType fonts",
-        ));
-    }
     let mut codes = BTreeMap::new();
     for (old, new) in sub.glyph_map() {
         let (Ok(old), Some(c)) = (u16::try_from(old.0), code(*new)) else {
@@ -235,21 +223,31 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
         location_suffix(&entry.location),
     );
 
-    // The font program.
+    // The font program. A CID-keyed CFF font is embedded as bare CFF
+    // (`CIDFontType0C`), which every reader looks up by CID; readers
+    // disagree on it wrapped in OpenType (D44). A name-keyed one stays
+    // wrapped, addressed by glyph ID as every reader does.
     let mut file_dict = Dict::new();
-    let file_key = match kind {
+    let (file_key, program) = match kind {
         Kind::TrueType => {
             file_dict.insert("Length1", sub.data.len() as i64);
-            "FontFile2"
+            ("FontFile2", sub.data.as_slice())
+        }
+        Kind::Cff if sub.is_cid_keyed() => {
+            let cff = sub
+                .cff()
+                .ok_or(Error::Unsupported("a CID-keyed font without a CFF table"))?;
+            file_dict.insert("Subtype", Name::from("CIDFontType0C"));
+            ("FontFile3", cff)
         }
         Kind::Cff => {
             file_dict.insert("Subtype", Name::from("OpenType"));
-            "FontFile3"
+            ("FontFile3", sub.data.as_slice())
         }
     };
     let file = store.add(Object::Stream(Stream {
         dict: file_dict,
-        raw: sub.data.clone().into(),
+        raw: program.to_vec().into(),
     }))?;
 
     // The descriptor, with metrics at the face's position.

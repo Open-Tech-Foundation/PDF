@@ -150,10 +150,9 @@ let bytes = doc.save(&SaveOptions::default())?;
 
 A variable font is drawn at each glyph run's variations (the font's axes in
 `fvar` order, user-space: `wght` 700), each position embedded as a static
-instance; CFF2 fonts are embedded as CFF. Not yet: image paints on strokes
-and text, and CID-keyed CFF fonts whose CIDs are not their glyph IDs (most
-CJK OpenType/CFF fonts; TrueType CJK fonts work), which return
-`Error::Unsupported`. `Document::add_page` and `add_pages` add pages you
+instance; CFF2 fonts are embedded as CFF, and CID-keyed CFF fonts (most CJK
+OpenType fonts) as bare CFF written by CID. Not yet: image paints on strokes
+and text, which return `Error::Unsupported`. `Document::add_page` and `add_pages` add pages you
 build yourself.
 
 Links and bookmarks are given in a page's scene units and resolved when the

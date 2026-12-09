@@ -423,9 +423,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-core"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "25c0f2c70083dceacc11977af0e276ced3b272710909d4370affdc39d5d7215b"
+checksum = "e4331af430be8a53ffaa113687a77634d39a12a5c60896237a7daf15db7d4da7"
 dependencies = [
  "read-fonts",
  "skrifa",
@@ -433,9 +433,9 @@ dependencies = [
 
 [[package]]
 name = "otf-fonts-shape"
-version = "0.2.0"
+version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4a39661394f0361a855e8c97f14abf9a8fe2c5d7ab233e0634954199765f68de"
+checksum = "fa900d2e3173603578bf142f60ec070d761d918951f092c5965c3fc18e177dd3"
 dependencies = [
  "harfrust",
  "icu_properties",

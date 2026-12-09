@@ -50,12 +50,12 @@ otf-pdf = { version = "0.2.0", path = "crates/otf-pdf" }
 # Fonts, from the ecosystem's font project (D34): it is the only project that
 # pins Fontations and HarfRust, so a build linking PDF, 2D-Engine and Pixels
 # carries one `read-fonts`. Each crate picks the `otf-fonts-*` parts it needs.
-otf-fonts-core = "0.2.0"
-otf-fonts-subset = "0.2.0"
-otf-fonts-shape = "0.2.0"
+otf-fonts-core = "0.3.0"
+otf-fonts-subset = "0.3.0"
+otf-fonts-shape = "0.3.0"
 # Tests only: shaping and layout to build text, and fonts to build it with.
-otf-fonts = "0.2.0"
-otf-fonts-bundled = "0.2.0"
+otf-fonts = "0.3.0"
+otf-fonts-bundled = "0.3.0"
 
 # Scenes, from the ecosystem's 2D engine (D35): creation writes what they
 # describe. The engine owns drawing; this project owns the PDF.
