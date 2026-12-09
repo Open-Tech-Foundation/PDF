@@ -23,7 +23,7 @@ members = [
 exclude = ["fuzz"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 # One Rust version across the ecosystem's projects: the toolchain es-runtime,
 # the last consumer, pins and builds with (DECISIONS.md D36).
@@ -39,13 +39,13 @@ authors = ["Open Tech Foundation <https://opentechf.org> and its contributors"]
 # Features are chosen by the crate that uses each dependency.
 [workspace.dependencies]
 # Internal crates.
-otf-pdf-syntax = { version = "0.2.0", path = "crates/otf-pdf-syntax" }
-otf-pdf-doc = { version = "0.2.0", path = "crates/otf-pdf-doc" }
-otf-pdf-content = { version = "0.2.0", path = "crates/otf-pdf-content" }
-otf-pdf-font = { version = "0.2.0", path = "crates/otf-pdf-font" }
-otf-pdf-text = { version = "0.2.0", path = "crates/otf-pdf-text" }
-otf-pdf-write = { version = "0.2.0", path = "crates/otf-pdf-write" }
-otf-pdf = { version = "0.2.0", path = "crates/otf-pdf" }
+otf-pdf-syntax = { version = "0.3.0", path = "crates/otf-pdf-syntax" }
+otf-pdf-doc = { version = "0.3.0", path = "crates/otf-pdf-doc" }
+otf-pdf-content = { version = "0.3.0", path = "crates/otf-pdf-content" }
+otf-pdf-font = { version = "0.3.0", path = "crates/otf-pdf-font" }
+otf-pdf-text = { version = "0.3.0", path = "crates/otf-pdf-text" }
+otf-pdf-write = { version = "0.3.0", path = "crates/otf-pdf-write" }
+otf-pdf = { version = "0.3.0", path = "crates/otf-pdf" }
 
 # Fonts, from the ecosystem's font project (D34): it is the only project that
 # pins Fontations and HarfRust, so a build linking PDF, 2D-Engine and Pixels
