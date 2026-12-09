@@ -27,7 +27,9 @@ versioning: [SemVer](https://semver.org/).
   are), are drawn or used as fill paints, with alpha as a soft mask (D40,
   D43). Links (`add_link`: URIs and pages) and bookmarks
   (`set_bookmarks`), given in scene units and resolved when the document
-  is finished (D41). Variable fonts are drawn at each run's position, each
+  is finished (D41). Crop, bleed, trim and art boxes for print
+  (`set_page_boxes`, `PageBoxes::for_print`), in scene units (D46).
+  Variable fonts are drawn at each run's position, each
   position embedded as a static instance, and CFF2 fonts as CFF (D42).
   CID-keyed CFF fonts (most CJK OpenType fonts) are embedded as bare CFF
   and written by CID (D44). Image paints on strokes and text return
@@ -37,7 +39,8 @@ versioning: [SemVer](https://semver.org/).
   exactly through `pdftotext` and our extractor, render in poppler and
   pdf.js (pinned in `scripts/pdfjs`), and rebuild byte for byte (D45).
 - **otf-pdf:** The `write` module (feature `write`, on by default), with
-  `otf-pixels` re-exported as `write::pixels`.
+  `otf-pixels` re-exported as `write::pixels`, and `PageBoxes`, `Bookmark`
+  and `Target`.
 - **otf-pdf-doc:** `Document::add_page` and `Document::add_pages`.
 
 - **otf-pdf-text:** Right-to-left text (Arabic, Hebrew) is read in logical

@@ -172,7 +172,17 @@ let mut doc = writer.finish()?;
 doc.set_info(&Info { title: Some("Invoice 1042".into()), ..Info::default() })?;
 ```
 
-A link has no border: the page draws what it looks like. Document info goes
+A link has no border: the page draws what it looks like.
+
+For print, give a page its trim and bleed (and crop or art) boxes, also in
+scene units. Here an A4 piece has 3 mm of bleed on a 216 × 303 mm page:
+
+```rust
+use otf_pdf::write::PageBoxes;
+
+writer.add_scene(&scene, Size::new(216.0, 303.0))?;
+writer.set_page_boxes(0, PageBoxes::for_print(Rect::new(3.0, 3.0, 213.0, 300.0), 3.0))?;
+``` Document info goes
 on the finished `Document` with `set_info`, which also writes the XMP
 metadata.
 

@@ -49,7 +49,7 @@ pub mod content {
 #[cfg(feature = "write")]
 pub mod write {
     pub use otf_pdf_write::{
-        Bookmark, Error, PdfWriter, Result, Target, color, geom, pixels, scene,
+        Bookmark, Error, PageBoxes, PdfWriter, Result, Target, color, geom, pixels, scene,
     };
 }
 pub use otf_pdf_syntax::crypt::{Authentication, CryptMethod, SecurityHandler};

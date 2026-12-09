@@ -30,12 +30,14 @@
 //! become shading patterns (D39). Images come from the caller's registry
 //! through [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`]
 //! (D40). Links and bookmarks are added with [`PdfWriter::add_link`] and
-//! [`PdfWriter::set_bookmarks`] (D41). Variable fonts are drawn at each
+//! [`PdfWriter::set_bookmarks`] (D41); page boxes for print with
+//! [`PdfWriter::set_page_boxes`] (D46). Variable fonts are drawn at each
 //! run's position and CFF2 fonts embedded as CFF (D42). Document info is set
 //! on the finished [`Document`] with `set_info`. What this version cannot
 //! write, such as image paints on strokes, is refused with
 //! [`Error::Unsupported`] rather than drawn wrong.
 
+mod boxes;
 mod content;
 mod fonts;
 mod gradient;
@@ -55,6 +57,7 @@ use otf_pdf_content::write_content;
 use otf_pdf_doc::Document;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
 
+pub use crate::boxes::PageBoxes;
 use crate::content::Content;
 use crate::fonts::Fonts;
 use crate::images::ImageEntry;
@@ -98,6 +101,9 @@ pub enum Error {
     InvalidPage(usize),
     /// A link's area or point is not finite, or the area is empty.
     InvalidLink(&'static str),
+    /// A page box (named) is not finite, is empty, or reaches past the page
+    /// or a box it must lie in.
+    InvalidPageBox(&'static str, &'static str),
     /// An image draw or paint uses an image that was not given to
     /// [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`].
     MissingImage(ImageRef),
@@ -124,6 +130,7 @@ impl fmt::Display for Error {
                 font.index()
             ),
             Error::InvalidLink(why) => f.write_str(why),
+            Error::InvalidPageBox(name, why) => write!(f, "the {name} box {why}"),
             Error::MissingImage(image) => write!(f, "image {} was not added", image.index()),
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
@@ -182,8 +189,10 @@ struct PageRecord {
     content: usize,
     /// Width and height in points.
     size: (f64, f64),
-    /// How its scene units map to it, for links and bookmarks.
+    /// How its scene units map to it, for links, bookmarks and boxes.
     space: PageSpace,
+    /// Its crop, bleed, trim and art boxes.
+    boxes: PageBoxes,
 }
 
 /// Writes scenes as the pages of a new PDF.
@@ -258,6 +267,20 @@ impl PdfWriter {
         Ok(())
     }
 
+    /// Sets the crop, bleed, trim and art boxes of page `page` (0-based,
+    /// already added), replacing any set before. They are in the page's
+    /// scene units, as its scene was drawn (origin at the top-left, y
+    /// down); each must lie inside the page and inside the larger boxes
+    /// given (trim and art inside bleed, all inside crop), or it is
+    /// [`Error::InvalidPageBox`]. Without boxes a page is its media box.
+    pub fn set_page_boxes(&mut self, page: usize, boxes: PageBoxes) -> Result<()> {
+        let record = self.pages.get_mut(page).ok_or(Error::InvalidPage(page))?;
+        let width = record.size.0 / record.space.scale;
+        boxes.check(width, record.space.height)?;
+        record.boxes = boxes;
+        Ok(())
+    }
+
     /// Sets the document's bookmarks (its outline), replacing any set
     /// before. Pages they go to are checked when the document is finished,
     /// so bookmarks may name pages not added yet.
@@ -306,6 +329,7 @@ impl PdfWriter {
             content,
             size: (width * scale, height * scale),
             space: PageSpace { scale, height },
+            boxes: PageBoxes::default(),
         });
         Ok(())
     }
@@ -412,6 +436,7 @@ impl PdfWriter {
             }))?;
             let mut dict = Dict::new();
             dict.insert("MediaBox", rect_array([0.0, 0.0, page.size.0, page.size.1]));
+            page.boxes.write(&mut dict, page.space);
             dict.insert("Resources", resources_id);
             dict.insert("Contents", contents);
             pages.push(dict);
