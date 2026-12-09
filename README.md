@@ -49,7 +49,9 @@ std::fs::write("out.pdf", doc.save(&SaveOptions::default())?)?;
 | 🔤 **Extract text** | Lines and words with positions; Type1, TrueType, Type3 and CID fonts, ToUnicode, CMaps, Adobe CJK collections; right-to-left text in logical order; form field text |
 
 Not yet: rendering, forms filling,
-signatures, PDF/A. See the [plan](https://github.com/Open-Tech-Foundation/PDF/blob/main/docs/PLAN.md).
+signatures, PDF/A. See the [plan](https://github.com/Open-Tech-Foundation/PDF/blob/main/docs/PLAN.md),
+and how it compares with other Rust PDF crates in
+[docs/COMPARISON.md](https://github.com/Open-Tech-Foundation/PDF/blob/main/docs/COMPARISON.md).
 
 ## Why
 

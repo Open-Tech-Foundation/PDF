@@ -34,6 +34,9 @@ versioning: [SemVer](https://semver.org/).
   CID-keyed CFF fonts (most CJK OpenType fonts) are embedded as bare CFF
   and written by CID (D44). Image paints on strokes and text return
   `Error::Unsupported`.
+- `docs/COMPARISON.md`: otf-pdf compared with lopdf, hayro, krilla, printpdf
+  and pdf_oxide (and oxidize-pdf, pdfluent, pdfium-render) as of
+  2026-12-09, from their published docs and source.
 - A `write` fuzz target: scenes driven by arbitrary bytes (shapes, dashed
   strokes, gradients, layers with clips, tags, glyph runs with source text,
   encoded images, links, page boxes) must not panic, and any document
