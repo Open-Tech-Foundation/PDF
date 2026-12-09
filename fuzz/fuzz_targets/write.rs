@@ -1,0 +1,255 @@
+//! Build PDFs from scenes driven by arbitrary bytes: shapes, strokes with
+//! dashes, gradients, layers with clips, tags, glyph runs with source text,
+//! encoded images, links and page boxes, with extreme numbers mixed in. The
+//! property is that nothing panics, and that any document `finish` returns
+//! saves and reopens with every page it was given.
+#![no_main]
+
+use libfuzzer_sys::fuzz_target;
+use otf_pdf_doc::{Document, SaveOptions};
+use otf_pdf_syntax::OpenOptions;
+use otf_pdf_write::color::Color;
+use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
+use otf_pdf_write::scene::{
+    ColorStop, ContentTag, Dash, Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef, Paint,
+    Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+};
+use otf_pdf_write::{PageBoxes, PdfWriter, Target};
+
+/// Reads the input front to back; past its end, zeros.
+struct Bytes<'a>(&'a [u8]);
+
+impl Bytes<'_> {
+    fn u8(&mut self) -> u8 {
+        match self.0.split_first() {
+            Some((b, rest)) => {
+                self.0 = rest;
+                *b
+            }
+            None => 0,
+        }
+    }
+    fn u16(&mut self) -> u16 {
+        u16::from_le_bytes([self.u8(), self.u8()])
+    }
+    /// Mostly ordinary values, sometimes the extremes a caller might pass.
+    fn f64(&mut self) -> f64 {
+        match self.u8() {
+            0 => f64::NAN,
+            1 => f64::INFINITY,
+            2 => -1e300,
+            3 => 1e-300,
+            4 => f64::from_bits(u64::from(self.u16()) << 48),
+            b => f64::from(self.u16()) / 64.0 - 128.0 + f64::from(b & 1),
+        }
+    }
+    fn f32(&mut self) -> f32 {
+        self.f64() as f32
+    }
+    fn take(&mut self, n: usize) -> &[u8] {
+        let n = n.min(self.0.len());
+        let (head, rest) = self.0.split_at(n);
+        self.0 = rest;
+        head
+    }
+    fn done(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+fn path(b: &mut Bytes) -> Path {
+    let mut p = Path::builder();
+    if b.u8() % 2 == 0 {
+        p.rect(Rect::new(b.f64(), b.f64(), b.f64(), b.f64()));
+    } else {
+        p.move_to(Point::new(b.f64(), b.f64()));
+        for _ in 0..b.u8() % 6 {
+            match b.u8() % 3 {
+                0 => p.line_to(Point::new(b.f64(), b.f64())),
+                1 => p.quad_to(Point::new(b.f64(), b.f64()), Point::new(b.f64(), b.f64())),
+                _ => p.close(),
+            };
+        }
+    }
+    p.finish()
+}
+
+fn transform(b: &mut Bytes) -> Affine {
+    match b.u8() % 4 {
+        0 => Affine::IDENTITY,
+        1 => Affine::translate(Vec2::new(b.f64(), b.f64())),
+        2 => Affine::scale(b.f64()),
+        _ => Affine::new([b.f64(), b.f64(), b.f64(), b.f64(), b.f64(), b.f64()]),
+    }
+}
+
+fn paint(s: &mut SceneBuilder<'_>, b: &mut Bytes) -> Paint {
+    let kind = b.u8() % 4;
+    if kind < 2 {
+        return Paint::hex(u32::from(b.u16()) << 16 | u32::from(b.u16()));
+    }
+    let stops: Vec<ColorStop> = (0..b.u8() % 5)
+        .map(|_| {
+            ColorStop::new(
+                b.f32(),
+                Color::from_rgba8_hex(u32::from(b.u16()) << 16 | 0xff),
+            )
+        })
+        .collect();
+    let Ok(stops) = s.intern_stops(&stops) else {
+        return Paint::hex(0x000000ff);
+    };
+    let extend = [Extend::Pad, Extend::Repeat, Extend::Reflect][usize::from(b.u8() % 3)];
+    if kind == 2 {
+        Paint::LinearGradient {
+            start: Point::new(b.f64(), b.f64()),
+            end: Point::new(b.f64(), b.f64()),
+            stops,
+            extend,
+        }
+    } else {
+        Paint::RadialGradient {
+            center: Point::new(b.f64(), b.f64()),
+            radius: b.f64(),
+            focal: (b.u8() % 2 == 0).then(|| Point::new(b.f64(), b.f64())),
+            stops,
+            extend,
+        }
+    }
+}
+
+/// Draws one page's worth of operations into `s`.
+fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
+    for _ in 0..b.u8() % 24 {
+        let _ = match b.u8() % 9 {
+            0 | 1 => {
+                let rule = if b.u8() % 2 == 0 {
+                    FillRule::NonZero
+                } else {
+                    FillRule::EvenOdd
+                };
+                let (t, p) = (transform(b), paint(s, b));
+                s.fill(rule, t, &p, &path(b))
+            }
+            2 => {
+                let mut style = StrokeStyle::new(b.f32());
+                if b.u8() % 2 == 0 {
+                    let pattern: Vec<f32> = (0..b.u8() % 4).map(|_| b.f32()).collect();
+                    style.dash = Some(Dash::new(&pattern, b.f32()));
+                }
+                let (t, p) = (transform(b), paint(s, b));
+                s.stroke(&style, t, &p, &path(b))
+            }
+            3 => {
+                let clip = (b.u8() % 2 == 0).then(|| path(b));
+                s.push_layer(Default::default(), b.f32(), transform(b), clip.as_ref())
+            }
+            4 => s.pop_layer(),
+            5 => {
+                let len = usize::from(b.u8() % 12);
+                let text: String = String::from_utf8_lossy(b.take(len)).into();
+                let glyphs: Vec<Glyph> = (0..b.u8() % 8)
+                    .map(|_| Glyph {
+                        id: u32::from(b.u16() % 300),
+                        x: b.f32(),
+                        y: b.f32(),
+                    })
+                    .collect();
+                let clusters: Vec<u32> = glyphs.iter().map(|_| u32::from(b.u8() % 14)).collect();
+                let source = match b.u8() % 3 {
+                    0 => None,
+                    1 => Some(SourceText::whole(&text)),
+                    _ => Some(SourceText::with_clusters(&text, &clusters)),
+                };
+                let (t, p) = (transform(b), paint(s, b));
+                // FontRef(1) is never added: an unknown font must be refused.
+                let font = FontRef(u32::from(b.u8() % 2));
+                s.draw_glyphs(
+                    font,
+                    b.f32(),
+                    t,
+                    &p,
+                    &glyphs,
+                    GlyphOptions::default(),
+                    source,
+                )
+            }
+            6 => {
+                let sampling = if b.u8() % 2 == 0 {
+                    Sampling::Nearest
+                } else {
+                    Sampling::Bilinear
+                };
+                s.draw_image(
+                    ImageRef(u32::from(b.u8() % 2)),
+                    transform(b),
+                    sampling,
+                    b.f32(),
+                )
+            }
+            7 => s.push_tag(&ContentTag {
+                role: Some("Figure"),
+                id: None,
+                alt: Some("x"),
+                lang: None,
+            }),
+            _ => s.pop_tag(),
+        };
+    }
+}
+
+fuzz_target!(|data: &[u8]| {
+    let mut b = Bytes(data);
+    let mut w = PdfWriter::new();
+    if let Ok(font) = otf_fonts_core::Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0) {
+        w.add_font(FontRef(0), font);
+    }
+    // ImageRef(0) from arbitrary encoded bytes (JPEG passthrough or
+    // decode); ImageRef(1) is never added.
+    let len = usize::from(b.u16() % 2048);
+    let image = b.take(len).to_vec();
+    let _ = w.add_encoded_image(ImageRef(0), image);
+
+    let mut pages = 0;
+    for _ in 0..1 + b.u8() % 3 {
+        let unit = if b.u8() % 2 == 0 {
+            SceneUnit::Point
+        } else {
+            SceneUnit::Millimeter
+        };
+        let mut scene = Scene::with_unit(unit);
+        let mut s = SceneBuilder::new(&mut scene);
+        draw(&mut s, &mut b);
+        if s.finish().is_err() {
+            continue;
+        }
+        if w.add_scene(&scene, Size::new(b.f64(), b.f64())).is_ok() {
+            pages += 1;
+        }
+        if b.done() {
+            break;
+        }
+    }
+    for _ in 0..b.u8() % 3 {
+        let area = Rect::new(b.f64(), b.f64(), b.f64(), b.f64());
+        let target = match b.u8() % 3 {
+            0 => Target::uri(String::from_utf8_lossy(b.take(16)).into_owned()),
+            1 => Target::page(usize::from(b.u8() % 4)),
+            _ => Target::page_at(usize::from(b.u8() % 4), Point::new(b.f64(), b.f64())),
+        };
+        let _ = w.add_link(usize::from(b.u8() % 4), area, target);
+    }
+    if b.u8() % 2 == 0 {
+        let boxes = PageBoxes::for_print(Rect::new(b.f64(), b.f64(), b.f64(), b.f64()), b.f64())
+            .art(Rect::new(b.f64(), b.f64(), b.f64(), b.f64()));
+        let _ = w.set_page_boxes(usize::from(b.u8() % 4), boxes);
+    }
+
+    if let Ok(doc) = w.finish() {
+        let saved = doc
+            .save(&SaveOptions::default())
+            .expect("a finished document saves");
+        let reopened = Document::open(saved, OpenOptions::default()).expect("and reopens");
+        assert_eq!(reopened.pages().expect("with its pages").len(), pages);
+    }
+});

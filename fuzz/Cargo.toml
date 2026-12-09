@@ -19,6 +19,9 @@ otf-pdf-doc = { path = "../crates/otf-pdf-doc" }
 otf-pdf-content = { path = "../crates/otf-pdf-content" }
 otf-pdf-font = { path = "../crates/otf-pdf-font" }
 otf-pdf-text = { path = "../crates/otf-pdf-text" }
+otf-pdf-write = { path = "../crates/otf-pdf-write" }
+otf-fonts-core = "0.3.0"
+otf-fonts-bundled = "0.3.0"
 
 [[bin]]
 name = "header"
@@ -65,6 +68,13 @@ bench = false
 [[bin]]
 name = "text"
 path = "fuzz_targets/text.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "write"
+path = "fuzz_targets/write.rs"
 test = false
 doc = false
 bench = false

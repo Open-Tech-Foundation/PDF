@@ -34,6 +34,10 @@ versioning: [SemVer](https://semver.org/).
   CID-keyed CFF fonts (most CJK OpenType fonts) are embedded as bare CFF
   and written by CID (D44). Image paints on strokes and text return
   `Error::Unsupported`.
+- A `write` fuzz target: scenes driven by arbitrary bytes (shapes, dashed
+  strokes, gradients, layers with clips, tags, glyph runs with source text,
+  encoded images, links, page boxes) must not panic, and any document
+  `finish` returns must save and reopen with all its pages (D47).
 - Phase 6 acceptance (`tsr accept`, CI job `accept`): Tamil + English,
   Devanagari, Arabic and Japanese invoices pass `qpdf --check`, extract
   exactly through `pdftotext` and our extractor, render in poppler and

@@ -263,3 +263,11 @@ Print needs more than the media box: where the piece is trimmed, and how far its
 - Unset boxes are left out, so readers take their defaults (crop is the media box; bleed, trim and art are the crop box).
 - Checked through our document reader and poppler's `pdfinfo -box`, with an off-centre box to catch a wrong y flip, and by `qpdf --check`.
 
+## D47: Fuzzing the writer
+The six reading targets fuzz what a PDF file feeds us. The writer's inputs are the caller's: scenes, fonts, encoded images, links and boxes. `fuzz/fuzz_targets/write.rs` builds them from arbitrary bytes with a small interpreter. The bytes choose operations (fills, dashed strokes, linear and radial gradients with any stops, layers with clips and opacity, tags, glyph runs with whole or clustered source text, images) and their numbers. NaN, infinities and values at the ends of the range are mixed in on purpose.
+- Glyph runs use a bundled font. They also name a font that was never added, which must be refused, and glyph ids past the font's end.
+- The encoded image is arbitrary bytes, so JPEG passthrough and `otf-pixels` decoding see broken input through the writer.
+- Links and page boxes name pages that may not exist.
+- **Property:** nothing panics, and any document `finish` returns saves and reopens with exactly the pages added. Errors are fine: refusing input is the writer's job.
+- No `arbitrary` derive: the scene types are 2D-Engine's, so the target decodes bytes itself rather than asking 2D-Engine to implement a fuzzing trait. `otf-fonts-core` and `otf-fonts-bundled` join the fuzz crate's dependencies at the workspace's versions. `scripts/fuzz.sh` runs it with the other targets.
+
