@@ -245,3 +245,15 @@ The scene stays pure drawing (D35): links and bookmarks are given to the writer,
 - **Coordinates** are read by `Variations::from_coordinates` (its D31), which states the same positional rule D42 used; the face key still leaves out defaults and clamps, so equal positions share a face.
 - Checked by rendering the Japanese test font in both poppler and Ghostscript against its outlines, which agree now. Writing glyph IDs instead of CIDs fails the check on a third of the inked pixels. Every font test now renders in both, when installed.
 
+## D45: Creation acceptance
+Phase 6's acceptance runs as `tsr accept` and a CI job of its own, like `interop`: it needs qpdf, poppler and Node. `tests/acceptance.rs` builds A4 invoices in Tamil + English, Devanagari, Arabic and Japanese from scenes, and checks:
+- `qpdf --check`;
+- text through our extractor and `pdftotext`, word for word;
+- a poppler render with ink and no warnings;
+- identical bytes on a rebuild.
+
+It writes each PDF and its text to `target/tmp/acceptance/`, and `scripts/check-pdfjs.mjs` reads them with pdf.js, pinned in `scripts/pdfjs/package.json` as a dev tool. Under `tsr test` the test skips a missing tool; with `OTF_PDF_REQUIRE_TOOLS` set, as `tsr accept` sets it, a missing tool fails.
+- **Right-to-left in poppler** is compared on letters and digits in order. Poppler places punctuation next to numbers by rules of its own: `1042 —` comes out `— 1042`, for files Chromium and LibreOffice print of the same text too. Our extractor gives the logical order, word for word. The Arabic sample avoids lam-alef, whose letters poppler reverses for every producer (D38).
+- **pdf.js** must load and render every sample with no warning and ink drawn: an embedded font it could not parse would warn. Its text layer reads neither `/ActualText` spans (only a structure tree's) nor right-to-left order, so Tamil, Devanagari and Arabic come out garbled from Chromium and LibreOffice files as from ours. Those samples are render-only. Japanese, one glyph per character, must also give its text back. Our glyphs that carry no text (parts of a cluster whose text is in `/ActualText`) appear in pdf.js's text as stray characters: their raw codes. Mapping such glyphs in `ToUnicode` would put duplicate text into poppler and our extractor, so it is left as pdf.js's limit.
+- **The Devanagari font** is a subset of Fonts' pinned Noto Sans Devanagari with its layout tables, so conjuncts and reph shape (`corpus/fonts`).
+

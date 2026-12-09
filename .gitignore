@@ -25,3 +25,6 @@ rustc-ice-*.txt
 
 # External test corpus, fetched by scripts/fetch-corpus.sh (corpus/sources.tsv).
 /corpus/external/
+
+# pdf.js for scripts/check-pdfjs.mjs (npm ci --prefix scripts/pdfjs).
+/scripts/pdfjs/node_modules/

@@ -1,0 +1,9 @@
+{
+  "name": "otf-pdf-pdfjs-check",
+  "private": true,
+  "description": "pdf.js, pinned, for scripts/check-pdfjs.mjs (dev only, never a dependency of the crates)",
+  "type": "module",
+  "dependencies": {
+    "pdfjs-dist": "6.5.438"
+  }
+}

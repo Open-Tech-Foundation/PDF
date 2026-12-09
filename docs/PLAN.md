@@ -208,7 +208,7 @@ Drawing is described by 2D-Engine scenes; this project writes the PDF (D35). It 
 - Scene → PDF: walk a 2D-Engine scene at its vector seam (curves kept) and emit pages through the page writer, rasterizing through the engine only what PDF cannot express.
 - Document features a scene does not carry: pages and boxes, links, outlines, metadata, attachments; later tags (Phase 7).
 - Images: decode and re-encode through `otf-pixels`; JPEG passes through untouched.
-- **Accept:**
+- **Accept** (`tsr accept`, D45; met):
   - A Tamil + English invoice passes `qpdf --check`, renders in poppler and pdf.js, and its text extracts back exactly through `pdftotext` and our extractor; likewise Devanagari, Arabic and CJK samples.
   - The same input builds byte-identical files.
 

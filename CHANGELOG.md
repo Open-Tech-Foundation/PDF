@@ -32,6 +32,10 @@ versioning: [SemVer](https://semver.org/).
   CID-keyed CFF fonts (most CJK OpenType fonts) are embedded as bare CFF
   and written by CID (D44). Image paints on strokes and text return
   `Error::Unsupported`.
+- Phase 6 acceptance (`tsr accept`, CI job `accept`): Tamil + English,
+  Devanagari, Arabic and Japanese invoices pass `qpdf --check`, extract
+  exactly through `pdftotext` and our extractor, render in poppler and
+  pdf.js (pinned in `scripts/pdfjs`), and rebuild byte for byte (D45).
 - **otf-pdf:** The `write` module (feature `write`, on by default), with
   `otf-pixels` re-exported as `write::pixels`.
 - **otf-pdf-doc:** `Document::add_page` and `Document::add_pages`.

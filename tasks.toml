@@ -67,13 +67,21 @@ run = "cargo test --workspace --test corpus"
 [tasks.interop]
 run = "cargo build --release -p otf-pdf-cli && python3 scripts/check-interop.py"
 
+# Phase 6 acceptance: invoices in four scripts must pass qpdf --check,
+# extract exactly through pdftotext and our extractor, render in poppler and
+# pdf.js, and rebuild byte for byte. Needs qpdf, poppler-utils and Node;
+# pdf.js is pinned in scripts/pdfjs.
+[tasks.accept]
+run = "cargo test -p otf-pdf-write --test acceptance && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
+env = { OTF_PDF_REQUIRE_TOOLS = "1" }
+
 # A short run per target: a regression gate, not a discovery campaign. Needs
 # cargo-fuzz and nightly.
 [tasks.fuzz]
 run = "./scripts/fuzz.sh"
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain,
-# Python and git. `msrv`, `fuzz`, `interop` and the external corpus need extra tools or
+# Python and git. `msrv`, `fuzz`, `interop`, `accept` and the external corpus need extra tools or
 # downloads and run as their own CI jobs.
 [tasks.ci]
 deps = ["fmt", "clippy", "corpus:malformed", "readmes", "test", "test:doc", "doc"]

@@ -93,6 +93,20 @@ jobs:
       - run: tsr corpus:fetch
       - run: tsr interop
 
+  accept:
+    name: creation acceptance
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr accept
+
   fuzz:
     name: fuzz
     runs-on: ubuntu-latest
