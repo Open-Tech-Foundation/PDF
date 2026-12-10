@@ -20,9 +20,10 @@ versioning: [SemVer](https://semver.org/).
   and deterministic rebuilds.
 - A README banner (`docs/assets/readme-banner.png`) rendered from the
   `invoice`, `vector_print` and `showcase` examples by
-  `scripts/generate-readme-banner.py`. `tsr readme:banner` regenerates it
-  (needs poppler and Pillow) and `tsr readme:assets`, part of `ci`, checks its
-  presence, dimensions and size.
+  `scripts/generate-readme-banner.py`, with the source pages committed under
+  `docs/assets/pdfs` and linked from the README. `tsr readme:banner`
+  regenerates them (needs poppler and Pillow) and `tsr readme:assets`, part of
+  `ci`, checks their presence, dimensions, completeness and size.
 
 ### Fixed
 - **otf-pdf-write:** Linear-light scene colours are encoded as sRGB when

@@ -45,3 +45,27 @@ if ! grep -q "docs/assets/readme-banner.png" README.md; then
     echo "✗ README.md does not reference $asset" >&2
     exit 1
 fi
+
+# The pages behind the banner are committed too, so a reader can download the
+# PDFs rather than only see the collage. They must be real, complete files.
+pdfs=(docs/assets/pdfs/invoice.pdf docs/assets/pdfs/showcase.pdf docs/assets/pdfs/vector_print.pdf)
+for pdf in "${pdfs[@]}"; do
+    if [ ! -f "$pdf" ]; then
+        echo "✗ $pdf is missing; run ./scripts/generate-readme-banner.py" >&2
+        exit 1
+    fi
+done
+
+python3 - "${pdfs[@]}" <<'PY'
+import sys
+
+limit = 300_000
+for path in sys.argv[1:]:
+    with open(path, "rb") as file:
+        data = file.read()
+    if not data.startswith(b"%PDF-") or b"%%EOF" not in data[-1024:]:
+        raise SystemExit(f"✗ {path} is not a complete PDF")
+    if len(data) > limit:
+        raise SystemExit(f"✗ {path} is {len(data)} bytes, over the {limit} byte budget")
+    print(f"✓ {path}: {len(data)} bytes")
+PY

@@ -52,8 +52,8 @@ run = "./scripts/check-package-readmes.sh"
 [tasks."readme:assets"]
 run = "./scripts/check-readme-assets.sh"
 
-# Regenerate the banner from the examples. Needs poppler and Pillow, so it is
-# not part of `ci`; commit the PNG it produces.
+# Regenerate the banner and the PDFs it is composed from. Needs poppler and
+# Pillow, so it is not part of `ci`; commit the files it produces.
 [tasks."readme:banner"]
 run = "./scripts/generate-readme-banner.py"
 

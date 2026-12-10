@@ -20,6 +20,10 @@
        width="100%">
 </p>
 
+<p align="center">
+  <sub>The pages above, as PDFs: <a href="docs/assets/pdfs/invoice.pdf">invoice</a> · <a href="docs/assets/pdfs/showcase.pdf">certificate and ticket</a> · <a href="docs/assets/pdfs/vector_print.pdf">print sheet and chart</a></sub>
+</p>
+
 > A PDF is opened lazily: objects are parsed on first use, damaged files are
 > repaired (and every repair reported), and edits go into a copy-on-write
 > overlay, so a save can rewrite the file cleanly or append just the changes.

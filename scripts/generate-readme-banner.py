@@ -9,10 +9,11 @@ Five pages, all produced by the examples in this repository:
 * the vector chart       (`vector_print`, page 1)
 * the print sheet        (`vector_print`, page 3, with bleed and crop marks)
 
-Each page is rendered with poppler, rounded, shadowed and tilted onto a navy
-field, then downscaled to 1600 x 600. The result is committed because GitHub
-and crates.io both display it from the repository; `tsr readme:banner`
-regenerates it, and `tsr readme:assets` checks it.
+Each page is rendered with poppler, rounded, shadowed and tilted onto a warm
+sand field, then downscaled to 1600 x 600. The source PDFs and the banner are
+committed under `docs/assets` because GitHub and crates.io serve them from the
+repository; `tsr readme:banner` regenerates both, and `tsr readme:assets`
+checks them.
 
 Needs `cargo`, `pdftoppm` (poppler-utils) and Pillow (`pip install pillow`).
 """
@@ -30,6 +31,7 @@ from PIL import Image, ImageDraw, ImageFilter
 
 ROOT = Path(__file__).resolve().parents[1]
 OUTPUT = ROOT / "docs" / "assets" / "readme-banner.png"
+PDF_DIR = ROOT / "docs" / "assets" / "pdfs"
 
 WIDTH, HEIGHT = 1600, 600
 SCALE = 2
@@ -73,10 +75,14 @@ CARDS = [
 
 
 def run_example(example: str) -> Path:
-    """Build one example and return its PDF."""
-    target = ROOT / "target" / "readme"
-    target.mkdir(parents=True, exist_ok=True)
-    pdf = target / f"{example}.pdf"
+    """Build one example and return its PDF.
+
+    The PDFs are written beside the banner rather than under `target/`: they
+    are small, and keeping them in the repository lets readers download and
+    open the pages instead of only seeing the collage.
+    """
+    PDF_DIR.mkdir(parents=True, exist_ok=True)
+    pdf = PDF_DIR / f"{example}.pdf"
     subprocess.run(
         [
             "cargo",
