@@ -18,6 +18,11 @@ versioning: [SemVer](https://semver.org/).
   `showcase` (an A5 certificate and an event ticket). The tests cover
   structure, text extraction through our extractor and poppler, rendering,
   and deterministic rebuilds.
+- A README banner (`docs/assets/readme-banner.png`) rendered from the
+  `invoice`, `vector_print` and `showcase` examples by
+  `scripts/generate-readme-banner.py`. `tsr readme:banner` regenerates it
+  (needs poppler and Pillow) and `tsr readme:assets`, part of `ci`, checks its
+  presence, dimensions and size.
 
 ### Fixed
 - **otf-pdf-write:** Linear-light scene colours are encoded as sRGB when

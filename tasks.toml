@@ -47,6 +47,16 @@ run = "./scripts/check-malformed-corpus.sh"
 [tasks.readmes]
 run = "./scripts/check-package-readmes.sh"
 
+# The README banner is committed because GitHub and crates.io serve it from
+# the repository; it must exist, keep its dimensions and stay within budget.
+[tasks."readme:assets"]
+run = "./scripts/check-readme-assets.sh"
+
+# Regenerate the banner from the examples. Needs poppler and Pillow, so it is
+# not part of `ci`; commit the PNG it produces.
+[tasks."readme:banner"]
+run = "./scripts/generate-readme-banner.py"
+
 # The font data tables are generated from pdf.js and Adobe's cmap-resources;
 # the checked-in files must match what the generators produce. Needs network.
 [tasks."fonts:tables"]
@@ -84,4 +94,4 @@ run = "./scripts/fuzz.sh"
 # Python and git. `msrv`, `fuzz`, `interop`, `accept` and the external corpus need extra tools or
 # downloads and run as their own CI jobs.
 [tasks.ci]
-deps = ["fmt", "clippy", "corpus:malformed", "readmes", "test", "test:doc", "doc"]
+deps = ["fmt", "clippy", "corpus:malformed", "readme:assets", "test", "test:doc", "doc"]

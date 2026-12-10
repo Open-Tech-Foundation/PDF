@@ -14,6 +14,12 @@
 
 </div>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Open-Tech-Foundation/PDF/main/docs/assets/readme-banner.png"
+       alt="Five PDF pages created with otf-pdf: a certificate with a name in Latin, Arabic and Tamil, an invoice, an event ticket with a spot colour and barcode, a print sheet with bleed and crop marks, and a vector chart"
+       width="100%">
+</p>
+
 > A PDF is opened lazily: objects are parsed on first use, damaged files are
 > repaired (and every repair reported), and edits go into a copy-on-write
 > overlay, so a save can rewrite the file cleanly or append just the changes.
