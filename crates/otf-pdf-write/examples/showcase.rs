@@ -383,9 +383,11 @@ fn certificate(b: &mut SceneBuilder<'_>, fonts: &[Font]) -> Result<(), Box<dyn E
         &Paint::hex(PINE),
     )?;
 
+    // The signature rules and labels sit clear of the inner gold frame: the
+    // labels used to cross it at the bottom edge.
     for (from, to, label) in [
-        ((30.0, 130.0), (74.0, 130.0), "Programme Director"),
-        ((136.0, 130.0), (180.0, 130.0), "December 2026"),
+        ((30.0, 126.5), (74.0, 126.5), "Programme Director"),
+        ((136.0, 126.5), (180.0, 126.5), "December 2026"),
     ] {
         rule(b, from, to, 0.3, &Paint::hex(PINE))?;
         centred(
@@ -396,7 +398,7 @@ fn certificate(b: &mut SceneBuilder<'_>, fonts: &[Font]) -> Result<(), Box<dyn E
             3.0,
             from.0,
             to.0 - from.0,
-            135.0,
+            131.0,
             &Paint::hex(GREY),
         )?;
     }
