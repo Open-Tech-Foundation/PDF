@@ -8,6 +8,17 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **otf-pdf-write:** Seven creation examples with end-to-end tests:
+  `hello_world` (text, links and metadata), `multilingual` (seven scripts,
+  fallback and bidi), `world_text` (script coverage), `typography`
+  (alignment, wrapping and variable fonts), `vector_print` (paths, gradients,
+  alpha, spot colours, print boxes and images), `invoice` (a one-page A4
+  invoice with a manual table, links, a bookmark and exact pence totals) and
+  `showcase` (an A5 certificate and an event ticket). The tests cover
+  structure, text extraction through our extractor and poppler, rendering,
+  and deterministic rebuilds.
+
 ### Fixed
 - **otf-pdf-write:** Linear-light scene colours are encoded as sRGB when
   written to PDF `DeviceRGB` and `DeviceGray`: solids (fills, strokes and
