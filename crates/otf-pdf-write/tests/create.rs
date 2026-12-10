@@ -457,6 +457,54 @@ fn colours_alpha_and_overprint() {
 }
 
 #[test]
+fn linear_light_colours_are_written_as_srgb() {
+    // The scene is linear-light; PDF device RGB and gray are sRGB-encoded.
+    // 0x1e66f5 is (30, 102, 245) in sRGB and 0x333333 is 51.
+    let bytes = one_page(|b| {
+        b.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::hex(0x1e66f5ff),
+            &rect(0.0, 0.0, 10.0, 10.0),
+        )
+        .unwrap();
+        b.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &Paint::hex(0x333333ff),
+            &rect(0.0, 10.0, 10.0, 20.0),
+        )
+        .unwrap();
+    })
+    .unwrap();
+    let ops = content(&bytes);
+    let operands = |suffix: &str| -> Vec<f64> {
+        let line = ops
+            .lines()
+            .find(|line| line.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no {suffix:?} in {ops}"));
+        line.split_whitespace()
+            .filter_map(|v| v.parse().ok())
+            .collect()
+    };
+    let blue = operands(" rg");
+    for (actual, expected) in blue
+        .iter()
+        .zip([30.0 / 255.0, 102.0 / 255.0, 245.0 / 255.0])
+    {
+        assert!(
+            (actual - expected).abs() < 1e-4,
+            "{blue:?} is not sRGB #1e66f5"
+        );
+    }
+    let grey = operands(" g");
+    assert!(
+        (grey[0] - 51.0 / 255.0).abs() < 1e-4,
+        "{grey:?} is not sRGB #333333"
+    );
+}
+
+#[test]
 fn layers_clip_and_group() {
     let bytes = one_page(|b| {
         let clip = rect(0.0, 0.0, 50.0, 50.0);

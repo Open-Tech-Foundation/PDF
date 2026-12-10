@@ -8,6 +8,12 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Fixed
+- **otf-pdf-write:** Linear-light scene colours are encoded as sRGB when
+  written to PDF `DeviceRGB` and `DeviceGray`: solids (fills, strokes and
+  text), gradient stops, and RGB spot alternates. The linear values had been
+  written straight into the content stream, so colours rendered too dark.
+
 ## [0.3.0] - 2026-12-09
 
 ### Added

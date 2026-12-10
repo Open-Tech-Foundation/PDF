@@ -208,6 +208,48 @@ fn linear_rgb_runs_left_to_right() {
 }
 
 #[test]
+fn hex_stops_are_written_as_srgb() {
+    // The scene's colours are linear-light; a PDF shading's RGB function is
+    // sRGB-encoded, so each stop is encoded on the way out.
+    let start = [30.0 / 255.0, 102.0 / 255.0, 245.0 / 255.0];
+    let end = [245.0 / 255.0, 208.0 / 255.0, 255.0 / 255.0];
+    let bytes = page(|b| {
+        let paint = linear(
+            b,
+            (0.0, 0.0),
+            (SIZE, 0.0),
+            &[(0.0, rgb(0x1e66f5ff)), (1.0, rgb(0xf5d0ffff))],
+            Extend::Pad,
+        );
+        fill_page(b, &paint);
+    });
+    let doc = open(&bytes);
+    let (_, shading) = only_pattern(&doc);
+    assert_eq!(
+        shading.get(b"ColorSpace"),
+        Some(&Object::Name("DeviceRGB".into()))
+    );
+    let function = doc
+        .store()
+        .resolve_dict(shading.get(b"Function").unwrap())
+        .unwrap();
+    let c0 = reals(function.get(b"C0").unwrap());
+    let c1 = reals(function.get(b"C1").unwrap());
+    for (actual, expected) in c0.iter().zip(start) {
+        assert!((actual - expected).abs() < 1e-3, "{c0:?} is not {start:?}");
+    }
+    for (actual, expected) in c1.iter().zip(end) {
+        assert!((actual - expected).abs() < 1e-3, "{c1:?} is not {end:?}");
+    }
+    if let Some(r) = render(&bytes, "srgb-stops.pdf") {
+        let at_start = [30, 102, 245];
+        let at_end = [245, 208, 255];
+        assert!(near(r.at(1, 50), at_start, 12), "{:?}", r.at(1, 50));
+        assert!(near(r.at(98, 50), at_end, 12), "{:?}", r.at(98, 50));
+    }
+}
+
+#[test]
 fn vertical_gradients_keep_their_direction() {
     // Top red to bottom blue in scene space (y down): the page's y flip
     // must not turn it upside down.
@@ -446,6 +488,36 @@ fn spot_gradients_use_the_separation() {
     };
     assert_eq!(cs[0], Object::Name("Separation".into()));
     assert_eq!(cs[1], Object::Name("Gold".into()));
+}
+
+#[test]
+fn a_spot_rgb_alternate_is_written_as_srgb() {
+    // Tint 1 is the alternate itself: #df8e1d is (223, 142, 29) in sRGB.
+    let bytes = page(|b| {
+        let spot = b.spot("Orange").unwrap();
+        let colour = PaintColor::Spot {
+            spot,
+            tint: 1.0,
+            alternate: Color::from_rgba8_hex(0xdf8e1dff).into(),
+        };
+        fill_page(b, &Paint::solid(colour));
+    });
+    let doc = open(&bytes);
+    let spaces = resource(&doc, b"ColorSpace").expect("a ColorSpace resource");
+    let (_, space) = spaces.iter().next().unwrap();
+    let Object::Array(space) = doc.store().resolve(space) else {
+        panic!("not a separation array");
+    };
+    assert_eq!(space[0], Object::Name("Separation".into()));
+    assert_eq!(space[2], Object::Name("DeviceRGB".into()));
+    let function = doc.store().resolve_dict(&space[3]).unwrap();
+    let c1 = reals(function.get(b"C1").unwrap());
+    for (actual, expected) in c1.iter().zip([223.0 / 255.0, 142.0 / 255.0, 29.0 / 255.0]) {
+        assert!(
+            (actual - expected).abs() < 1e-3,
+            "{c1:?} is not sRGB #df8e1d"
+        );
+    }
 }
 
 #[test]

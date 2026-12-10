@@ -19,7 +19,7 @@
 //!   or one spot colour's tints. Stops in different spaces are all drawn
 //!   in RGB, converted the way the engine rasterizes them.
 
-use otf_2d_engine_color::{ColorSpace, ProcessColor};
+use otf_2d_engine_color::{ColorSpace, ProcessColor, linear_to_srgb};
 use otf_2d_engine_geom::{Affine, Point, Rect};
 use otf_2d_engine_scene::{ColorStop, Extend, Paint, PaintColor, ResolvedScene, SpotRef};
 use otf_pdf_syntax::{Dict, Name, Object};
@@ -416,7 +416,10 @@ impl Ramp {
                         .to_rgb(None)
                         .convert_to(ColorSpace::Srgb)
                         .to_straight();
-                    ([r, g, b].iter().map(|v| unit(*v)).collect(), unit(a))
+                    // Stops interpolate in sRGB-encoded space (D-71); the
+                    // scene holds linear light, so encode before writing.
+                    let ch = |v: f32| unit(linear_to_srgb(v));
+                    (vec![ch(r), ch(g), ch(b)], unit(a))
                 }
             };
             prepared.push(Stop {
@@ -614,7 +617,10 @@ pub(crate) fn separation(name: &str, tint: f32, alternate: ProcessColor) -> Resu
         ProcessColor::Cmyk(c) => [c.c, c.m, c.y, c.k].iter().map(|v| full(0.0, *v)).collect(),
         ProcessColor::Rgb(color) => {
             let [r, g, b, _] = color.convert_to(ColorSpace::Srgb).to_straight();
-            [r, g, b].iter().map(|v| full(1.0, *v)).collect()
+            [r, g, b]
+                .iter()
+                .map(|v| full(1.0, linear_to_srgb(*v)))
+                .collect()
         }
     };
     Ok(Separation {

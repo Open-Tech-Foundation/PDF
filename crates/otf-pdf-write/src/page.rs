@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use otf_2d_engine_color::{ColorSpace, ProcessColor};
+use otf_2d_engine_color::{ColorSpace, ProcessColor, linear_to_srgb};
 use otf_2d_engine_geom::{Affine, Rect};
 use otf_2d_engine_scene::{
     Cap, ClipElement, DrawItem, FillRule, Glyph, GlyphRunView, ImageRef, Join, OverprintMode,
@@ -737,11 +737,14 @@ fn process_ink(color: ProcessColor) -> (Ink, f32) {
                 c.convert_to(ColorSpace::Srgb)
             };
             let [r, g, b, a] = c.to_straight();
-            let ch = |v: f32| f64::from(v.clamp(0.0, 1.0));
+            // The scene is linear-light; PDF's device RGB and gray are
+            // sRGB-encoded. Encode at the edge, as images and gradients do.
+            let ch = |v: f32| f64::from(linear_to_srgb(v.clamp(0.0, 1.0)));
+            let (r, g, b) = (ch(r), ch(g), ch(b));
             if r == g && g == b {
-                (Ink::Gray(ch(r)), a)
+                (Ink::Gray(r), a)
             } else {
-                (Ink::Rgb([ch(r), ch(g), ch(b)]), a)
+                (Ink::Rgb([r, g, b]), a)
             }
         }
         ProcessColor::Cmyk(c) => {
