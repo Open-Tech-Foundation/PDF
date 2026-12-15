@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use otf_2d_engine_color::{ColorSpace, ProcessColor, linear_to_srgb};
+use otf_2d_engine_color::{BlendMode, ColorSpace, ProcessColor, linear_to_srgb};
 use otf_2d_engine_geom::{Affine, Rect};
 use otf_2d_engine_scene::{
     Cap, ClipElement, DrawItem, FillRule, Glyph, GlyphRunView, ImageRef, Join, OverprintMode,
@@ -196,11 +196,13 @@ impl<'w> PageWriter<'w> {
                     current.op(b"Q", Vec::new());
                 }
                 DrawItem::BeginLayer {
+                    blend,
                     alpha,
                     clip,
                     bounds,
                     ..
                 } => {
+                    check_blend(blend)?;
                     let own = clip.own();
                     if alpha >= 1.0 {
                         current.op(b"q", Vec::new());
@@ -751,5 +753,45 @@ fn process_ink(color: ProcessColor) -> (Ink, f32) {
             let ch = |v: f32| f64::from(v.clamp(0.0, 1.0));
             (Ink::Cmyk([ch(c.c), ch(c.m), ch(c.y), ch(c.k)]), c.a)
         }
+    }
+}
+
+/// What [`check_blend`] refuses with, named so a test can hold it.
+const BLEND_UNSUPPORTED: &str = "blend mode other than source-over";
+
+/// Lets through the blend modes a layer can be written with. Source-over is
+/// PDF's default (`/BM /Normal`), so it needs nothing in the content; any
+/// other mode is refused rather than silently drawn as source-over.
+///
+/// 2D-Engine T6.3 (separable blend modes) adds modes to [`BlendMode`]. It
+/// must add `/BM` here, through the layer's graphics state, in the same
+/// release window, so that a new mode is written, not refused.
+fn check_blend(blend: BlendMode) -> Result<()> {
+    match blend {
+        BlendMode::SrcOver => Ok(()),
+        _ => Err(Error::Unsupported(BLEND_UNSUPPORTED)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn source_over_layers_are_written() {
+        assert!(check_blend(BlendMode::SrcOver).is_ok());
+        assert!(check_blend(BlendMode::default()).is_ok());
+    }
+
+    #[test]
+    fn other_blend_modes_are_refused_by_name() {
+        // `BlendMode` has no other variant yet, so the refusal cannot be
+        // reached through a scene; this pins the error it will give.
+        let err = Error::Unsupported(BLEND_UNSUPPORTED);
+        assert!(matches!(err, Error::Unsupported(what) if what.starts_with("blend mode")));
+        assert_eq!(
+            err.to_string(),
+            "not supported yet: blend mode other than source-over"
+        );
     }
 }

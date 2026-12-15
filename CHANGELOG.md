@@ -30,6 +30,11 @@ versioning: [SemVer](https://semver.org/).
   written to PDF `DeviceRGB` and `DeviceGray`: solids (fills, strokes and
   text), gradient stops, and RGB spot alternates. The linear values had been
   written straight into the content stream, so colours rendered too dark.
+- **otf-pdf-write:** A layer's blend mode is no longer ignored. Source-over
+  is written as before; any other mode is refused with
+  `Error::Unsupported("blend mode other than source-over")` instead of being
+  drawn as source-over. 2D-Engine T6.3 (separable blend modes) must add
+  `/BM` to the writer in the same release window.
 
 ## [0.3.0] - 2026-12-09
 
