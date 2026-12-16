@@ -170,6 +170,15 @@ impl Document {
         self.pages().map(|p| p.len())
     }
 
+    /// The document's natural language: the catalog's `/Lang` (§14.9.2.1),
+    /// as written. `None` when it is absent or not a string.
+    pub fn lang(&self) -> Option<String> {
+        match self.store.resolve(self.catalog().get(b"Lang")?) {
+            Object::String(s) => Some(decode_text_string(&s.bytes)),
+            _ => None,
+        }
+    }
+
     /// The document information dictionary, decoded.
     pub fn info(&self) -> Info {
         let Some(dict) = self

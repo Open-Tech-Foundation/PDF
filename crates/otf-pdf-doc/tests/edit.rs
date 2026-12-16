@@ -477,3 +477,72 @@ fn add_no_pages_is_a_no_op() {
 fn extract(doc: &Document, pages: &[usize]) -> Document {
     reopen(&doc.extract_pages(pages).unwrap())
 }
+
+#[test]
+fn lang_round_trips_through_the_reader() {
+    let mut doc = open(three_pages());
+    assert_eq!(doc.lang(), None);
+    doc.set_lang(Some("ta-IN")).unwrap();
+    for mode in [SaveMode::Full, SaveMode::Incremental] {
+        let bytes = doc
+            .save(&SaveOptions {
+                mode,
+                ..SaveOptions::default()
+            })
+            .unwrap();
+        let again = Document::open(bytes, OpenOptions::default()).unwrap();
+        assert_eq!(again.lang().as_deref(), Some("ta-IN"), "{mode:?}");
+        // A text string in the catalog, not a name (§14.9.2.1).
+        assert!(matches!(
+            again.catalog().get(b"Lang"),
+            Some(Object::String(_))
+        ));
+        // Nothing else in the catalog moved.
+        assert!(again.catalog().get(b"Pages").is_some());
+        assert_eq!(again.page_count().unwrap(), 3);
+    }
+}
+
+#[test]
+fn lang_is_kept_as_given_and_can_be_replaced_or_removed() {
+    let mut doc = open(three_pages());
+    doc.set_lang(Some("zh-Hant-TW")).unwrap();
+    doc.set_lang(Some("EN-gb")).unwrap();
+    // Case is the caller's; BCP 47 tags compare without it.
+    assert_eq!(reopen(&doc).lang().as_deref(), Some("EN-gb"));
+    doc.set_lang(None).unwrap();
+    let again = reopen(&doc);
+    assert_eq!(again.lang(), None);
+    assert!(again.catalog().get(b"Lang").is_none());
+}
+
+#[test]
+fn malformed_lang_is_refused_and_changes_nothing() {
+    let mut doc = open(three_pages());
+    doc.set_lang(Some("de-CH")).unwrap();
+    for bad in ["", " ", "en_US", "englishlanguage", "en-", "fr-ça", "en-x"] {
+        let err = doc.set_lang(Some(bad)).unwrap_err();
+        assert!(err.to_string().contains("BCP 47"), "{bad:?}: {err}");
+        assert_eq!(doc.lang().as_deref(), Some("de-CH"), "{bad:?}");
+    }
+    assert_eq!(reopen(&doc).lang().as_deref(), Some("de-CH"));
+}
+
+#[test]
+fn lang_written_elsewhere_is_read() {
+    // A file written by another tool, with the tag as a hex text string.
+    let doc = open(build(&[
+        (
+            1,
+            "<< /Type /Catalog /Pages 2 0 R /Lang <FEFF0065006E002D00550053> >>",
+        ),
+        (2, "<< /Type /Pages /Kids [] /Count 0 >>"),
+    ]));
+    assert_eq!(doc.lang().as_deref(), Some("en-US"));
+    // A name is not a text string; it is not reported.
+    let named = open(build(&[
+        (1, "<< /Type /Catalog /Pages 2 0 R /Lang /en >>"),
+        (2, "<< /Type /Pages /Kids [] /Count 0 >>"),
+    ]));
+    assert_eq!(named.lang(), None);
+}

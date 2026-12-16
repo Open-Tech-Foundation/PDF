@@ -676,3 +676,32 @@ fn an_empty_scene_is_a_blank_page() {
     assert_eq!(doc.page_count().unwrap(), 1);
     assert_eq!(extracted(&bytes).trim(), "");
 }
+
+#[test]
+fn a_created_document_takes_its_language() {
+    let mut scene = Scene::with_unit(SceneUnit::Millimeter);
+    let mut b = SceneBuilder::new(&mut scene);
+    b.fill(
+        FillRule::NonZero,
+        Affine::IDENTITY,
+        &Paint::hex(0x336699ff),
+        &rect(10.0, 10.0, 50.0, 20.0),
+    )
+    .unwrap();
+    b.finish().unwrap();
+    let mut w = PdfWriter::new();
+    w.add_scene(&scene, Size::new(210.0, 297.0)).unwrap();
+    let mut doc = w.finish().unwrap();
+    // The writer sets no language of its own.
+    assert_eq!(doc.lang(), None);
+    assert!(doc.set_lang(Some("en_GB")).is_err());
+    doc.set_lang(Some("ta-IN")).unwrap();
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let again = open(&bytes);
+    assert_eq!(again.lang().as_deref(), Some("ta-IN"));
+    assert!(matches!(
+        again.catalog().get(b"Lang"),
+        Some(Object::String(_))
+    ));
+    assert_eq!(again.page_count().unwrap(), 1);
+}

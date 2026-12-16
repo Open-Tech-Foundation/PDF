@@ -33,7 +33,8 @@
 //! [`PdfWriter::set_bookmarks`] (D41); page boxes for print with
 //! [`PdfWriter::set_page_boxes`] (D46). Variable fonts are drawn at each
 //! run's position and CFF2 fonts embedded as CFF (D42). Document info is set
-//! on the finished [`Document`] with `set_info`. What this version cannot
+//! on the finished [`Document`] with `set_info`, and its language (the
+//! catalog's `/Lang`) with `set_lang`. What this version cannot
 //! write, such as image paints on strokes, is refused with
 //! [`Error::Unsupported`] rather than drawn wrong.
 

@@ -18,6 +18,13 @@ versioning: [SemVer](https://semver.org/).
   `showcase` (an A5 certificate and an event ticket). The tests cover
   structure, text extraction through our extractor and poppler, rendering,
   and deterministic rebuilds.
+- **otf-pdf-doc:** The document language. `Document::set_lang` sets the
+  catalog's `/Lang` to a BCP 47 tag, written as a text string, or removes
+  it with `None`; `Document::lang` reads it back. An empty tag, or one that
+  is not well-formed by RFC 5646's grammar, is refused and leaves the
+  document unchanged; subtags are not checked against the IANA registry.
+  A document made by `otf-pdf-write` takes its language the same way as
+  its info, on the finished `Document`.
 - A README banner (`docs/assets/readme-banner.png`) rendered from the
   `invoice`, `vector_print` and `showcase` examples by
   `scripts/generate-readme-banner.py`, with the source pages committed under
