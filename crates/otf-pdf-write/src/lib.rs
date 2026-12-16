@@ -52,7 +52,8 @@ use std::fmt;
 
 use otf_2d_engine_geom::{Rect, Size};
 use otf_2d_engine_scene::{
-    FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene, SceneUnit, VectorParams,
+    FontIdentity, FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene, SceneUnit,
+    VectorParams,
 };
 use otf_pdf_content::write_content;
 use otf_pdf_doc::Document;
@@ -108,6 +109,19 @@ pub enum Error {
     /// An image draw or paint uses an image that was not given to
     /// [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`].
     MissingImage(ImageRef),
+    /// The font given to [`PdfWriter::add_font`] for a handle is not the
+    /// face the scene recorded for it with `SceneBuilder::add_font`
+    /// (2D-Engine D-97): fonts given in another order, or from another
+    /// collection. `expected` is `None` when the scene records no face for
+    /// the handle. Nothing of the scene is written.
+    FontMismatch {
+        /// The handle.
+        font: FontRef,
+        /// The face the scene records, as (fingerprint, index).
+        expected: Option<FontIdentity>,
+        /// The face given to the writer.
+        found: FontIdentity,
+    },
     /// The scene uses something this version cannot write yet.
     Unsupported(&'static str),
 }
@@ -133,6 +147,14 @@ impl fmt::Display for Error {
             Error::InvalidLink(why) => f.write_str(why),
             Error::InvalidPageBox(name, why) => write!(f, "the {name} box {why}"),
             Error::MissingImage(image) => write!(f, "image {} was not added", image.index()),
+            Error::FontMismatch { font, expected, .. } => match expected {
+                Some(_) => write!(
+                    f,
+                    "font {} is not the face the scene was built with",
+                    font.index()
+                ),
+                None => write!(f, "the scene records no face for font {}", font.index()),
+            },
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
     }
@@ -227,6 +249,11 @@ impl PdfWriter {
     /// A variable font is drawn at each run's variations: the font's axes
     /// in `fvar` order, in user-space units (`wght` 700). Each position a
     /// document uses is embedded as its own static instance (D42).
+    ///
+    /// It must be the face the scene recorded for `handle` with
+    /// `SceneBuilder::add_font`, the same `font.fingerprint()` and
+    /// `font.index()` (2D-Engine D-97); a scene drawn with another face is
+    /// refused with [`Error::FontMismatch`] when it is written.
     pub fn add_font(&mut self, handle: FontRef, font: otf_fonts_core::Font) {
         self.fonts.add(handle, font);
     }
@@ -319,6 +346,7 @@ impl PdfWriter {
         if !(width.is_finite() && height.is_finite() && width > 0.0 && height > 0.0) {
             return Err(Error::InvalidPageSize);
         }
+        self.fonts.check(resolved.scene())?;
         let mut writer = page::PageWriter::new(
             &mut self.fonts,
             &mut self.images,

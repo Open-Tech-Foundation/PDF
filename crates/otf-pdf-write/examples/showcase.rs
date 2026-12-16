@@ -18,8 +18,8 @@ use otf_pdf_doc::{Info, SaveOptions};
 use otf_pdf_write::color::Color;
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    Dash, FillRule, FontRef, Glyph, GlyphOptions, Paint, PaintColor, Scene, SceneBuilder,
-    SceneUnit, SourceText, SpotRef, StrokeStyle,
+    Dash, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, PaintColor, Scene,
+    SceneBuilder, SceneUnit, SourceText, SpotRef, StrokeStyle,
 };
 use otf_pdf_write::{Bookmark, PdfWriter, Target};
 
@@ -531,11 +531,20 @@ fn ticket(b: &mut SceneBuilder<'_>, fonts: &[Font]) -> Result<(), Box<dyn Error>
 
 fn add_page(
     writer: &mut PdfWriter,
+    fonts: &[Font],
     extent: Size,
     draw: impl FnOnce(&mut SceneBuilder<'_>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    // Record each font the writer is given, under the same handle, so the
+    // scene names the faces it was built with (2D-Engine D-97).
+    for (i, font) in fonts.iter().enumerate() {
+        b.add_font(
+            FontRef(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )?;
+    }
     draw(&mut b)?;
     b.finish()?;
     writer.add_scene(&scene, extent)?;
@@ -544,22 +553,29 @@ fn add_page(
 
 /// Builds both pages and returns the document bytes.
 pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut fonts = Vec::with_capacity(3);
-    for index in 0..3 {
-        let bundled = otf_fonts_bundled::FONTS
-            .get(index)
-            .ok_or("otf-fonts-bundled ships no font at that index")?;
-        fonts.push(Font::from_bytes(bundled.data.into(), 0)?);
+    // Bundled Noto Sans for Latin; Tamil and Arabic from the corpus, since
+    // otf-fonts-bundled no longer ships them.
+    let latin = otf_fonts_bundled::FONTS
+        .first()
+        .ok_or("otf-fonts-bundled ships no fonts")?;
+    let mut fonts = vec![Font::from_bytes(latin.data.into(), 0)?];
+    for name in ["NotoSansTamil-Regular.ttf", "NotoSansArabic-Regular.ttf"] {
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../corpus/fonts")
+            .join(name);
+        fonts.push(Font::from_bytes(std::fs::read(path)?.into(), 0)?);
     }
 
     let mut writer = PdfWriter::new();
     for (index, font) in fonts.iter().enumerate() {
         writer.add_font(FontRef(index as u32), font.clone());
     }
-    add_page(&mut writer, Size::new(210.0, 148.0), |b| {
+    add_page(&mut writer, &fonts, Size::new(210.0, 148.0), |b| {
         certificate(b, &fonts)
     })?;
-    add_page(&mut writer, Size::new(148.0, 80.0), |b| ticket(b, &fonts))?;
+    add_page(&mut writer, &fonts, Size::new(148.0, 80.0), |b| {
+        ticket(b, &fonts)
+    })?;
     writer.set_bookmarks(vec![
         Bookmark::new("Certificate", Target::page(0)),
         Bookmark::new("Event ticket", Target::page(1)),

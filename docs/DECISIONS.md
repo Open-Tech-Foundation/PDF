@@ -265,9 +265,16 @@ Print needs more than the media box: where the piece is trimmed, and how far its
 
 ## D47: Fuzzing the writer
 The six reading targets fuzz what a PDF file feeds us. The writer's inputs are the caller's: scenes, fonts, encoded images, links and boxes. `fuzz/fuzz_targets/write.rs` builds them from arbitrary bytes with a small interpreter. The bytes choose operations (fills, dashed strokes, linear and radial gradients with any stops, layers with clips and opacity, tags, glyph runs with whole or clustered source text, images) and their numbers. NaN, infinities and values at the ends of the range are mixed in on purpose.
-- Glyph runs use a bundled font. They also name a font that was never added, which must be refused, and glyph ids past the font's end.
+- Glyph runs use a bundled font. They also name a font the scene records but the writer was never given, which must be refused, and glyph ids past the font's end. The scene mostly records handle 0 as the face the writer has, and sometimes as another, which must be refused as a mismatch (D48).
 - The encoded image is arbitrary bytes, so JPEG passthrough and `otf-pixels` decoding see broken input through the writer.
 - Links and page boxes name pages that may not exist.
 - **Property:** nothing panics, and any document `finish` returns saves and reopens with exactly the pages added. Errors are fine: refusing input is the writer's job.
 - No `arbitrary` derive: the scene types are 2D-Engine's, so the target decodes bytes itself rather than asking 2D-Engine to implement a fuzzing trait. `otf-fonts-core` and `otf-fonts-bundled` join the fuzz crate's dependencies at the workspace's versions. `scripts/fuzz.sh` runs it with the other targets.
+
+## D48: Font identity
+2D-Engine 0.3 scenes record which face each font handle stands for, as (`Font::fingerprint`, `Font::index`) (its D-97), and its renderers refuse a lent font that is not that face. `PdfWriter` does the same: before a scene is written, each font its glyph runs name is compared with the record, and a mismatch is `Error::FontMismatch`. Without it, fonts given to `add_font` in another order, or from another collection with as many faces, would embed the wrong font and draw the wrong glyphs, with text that still extracts as if it were right.
+- **Checked up front,** in `add_resolved` before the page writer starts, so a refused scene adds no page, no font use and no resources. The writer can be given the right fonts and the same scene written again.
+- **Per handle used,** as 2D-Engine's SVG writer checks it: a recorded face no glyph run names is not checked. A run whose handle the scene records no face for (only the low-level encoder can make one) is a mismatch with `expected: None`.
+- A font not given to the writer is still `Error::MissingFont`, checked first.
+- The fingerprint is of the font file's bytes, so the same file loaded twice is the same face. It catches mistakes; it is not an integrity check.
 

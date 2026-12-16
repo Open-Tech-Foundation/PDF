@@ -11,8 +11,8 @@ use otf_fonts::{Align, Font, LayoutOptions, Shaper, Variations, layout};
 use otf_pdf_doc::{Info, SaveOptions};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    FillRule, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit,
+    SourceText, StrokeStyle,
 };
 use otf_pdf_write::{Bookmark, PdfWriter, Target};
 
@@ -619,6 +619,11 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
 
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    // Record the font under the handle the writer gets it as (2D-Engine D-97).
+    b.add_font(
+        FontRef(0),
+        FontIdentity::new(font.fingerprint(), font.index()),
+    )?;
     draw_invoice(&mut b, &font)?;
     b.finish()?;
 

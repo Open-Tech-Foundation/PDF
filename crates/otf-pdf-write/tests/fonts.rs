@@ -15,8 +15,8 @@ use otf_pdf_text::TextExtractor;
 use otf_pdf_write::color::Color;
 use otf_pdf_write::geom::{Affine, Path, Point, Size, Vec2};
 use otf_pdf_write::scene::{
-    FillRule, FontRef, Glyph, GlyphOptions, Paint, PaintColor, Scene, SceneBuilder, SceneUnit,
-    SourceText,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, PaintColor, Scene, SceneBuilder,
+    SceneUnit, SourceText,
 };
 use otf_pdf_write::{Error, PdfWriter};
 
@@ -82,12 +82,23 @@ fn at() -> Affine {
     Affine::translate(Vec2::new(ORIGIN.0, ORIGIN.1))
 }
 
+/// Records `font` as handle 0, the handle the writer is given it as
+/// (2D-Engine D-97).
+fn record_font(b: &mut SceneBuilder<'_>, font: &Font) {
+    b.add_font(
+        FontRef(0),
+        FontIdentity::new(font.fingerprint(), font.index()),
+    )
+    .unwrap();
+}
+
 /// A page with `text` drawn as text at `settings`.
 fn text_page(w: &mut PdfWriter, font: &Font, settings: &[(&[u8; 4], f32)], text: &str) {
     let (glyphs, clusters) = shape(font, &location(settings), text);
     let coords = coords(font, settings);
     let mut scene = Scene::with_unit(SceneUnit::Point);
     let mut b = SceneBuilder::new(&mut scene);
+    record_font(&mut b, font);
     let variations = b.intern_variations(&coords).unwrap();
     b.draw_glyphs(
         FontRef(0),
@@ -440,6 +451,7 @@ fn defaults_and_clamped_positions_share_a_face() {
     // maximum (900) with wght 900: two faces, not four.
     let mut scene = Scene::with_unit(SceneUnit::Point);
     let mut b = SceneBuilder::new(&mut scene);
+    record_font(&mut b, &vf);
     for coords in [
         Vec::new(),
         coords(&vf, &[]),
@@ -539,9 +551,10 @@ fn coordinates_beyond_the_axes_are_refused() {
     let jp = font("NotoSansJP-Subset.otf");
     for (font, coords) in [(vf, vec![100.0, 400.0, 1.0]), (jp, vec![400.0])] {
         let mut w = PdfWriter::new();
-        w.add_font(FontRef(0), font);
+        w.add_font(FontRef(0), font.clone());
         let mut scene = Scene::with_unit(SceneUnit::Point);
         let mut b = SceneBuilder::new(&mut scene);
+        record_font(&mut b, &font);
         let variations = b.intern_variations(&coords).unwrap();
         b.draw_glyphs(
             FontRef(0),

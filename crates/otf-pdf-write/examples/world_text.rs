@@ -14,7 +14,7 @@ use otf_pdf_doc::{Info, SaveOptions};
 use otf_pdf_write::PdfWriter;
 use otf_pdf_write::geom::{Affine, Size, Vec2};
 use otf_pdf_write::scene::{
-    FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit, SourceText,
+    FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit, SourceText,
 };
 
 /// A4 in millimetres.
@@ -77,11 +77,12 @@ impl Placement {
     }
 }
 
-/// A bundled font by index.
-fn bundled(index: usize) -> Result<Font, Box<dyn Error>> {
+/// Bundled Noto Sans: Latin, Greek, Cyrillic and Devanagari. The other
+/// bundled fonts are symbol subsets, so scripts come from the corpus.
+fn noto_sans() -> Result<Font, Box<dyn Error>> {
     let font = otf_fonts_bundled::FONTS
-        .get(index)
-        .ok_or("otf-fonts-bundled ships no font at that index")?;
+        .first()
+        .ok_or("otf-fonts-bundled ships no fonts")?;
     Ok(Font::from_bytes(font.data.into(), 0)?)
 }
 
@@ -247,10 +248,19 @@ fn draw_variable(
 /// Adds a millimetre-sized page drawn by `draw`.
 fn add_page(
     writer: &mut PdfWriter,
+    fonts: &[Font],
     draw: impl FnOnce(&mut SceneBuilder<'_>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    // Record each font the writer is given, under the same handle, so the
+    // scene names the faces it was built with (2D-Engine D-97).
+    for (i, font) in fonts.iter().enumerate() {
+        b.add_font(
+            FontRef(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )?;
+    }
     draw(&mut b)?;
     b.finish()?;
     writer.add_scene(&scene, PAGE)?;
@@ -259,7 +269,11 @@ fn add_page(
 
 /// Builds the whole document and returns its bytes.
 pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
-    let mut fonts = vec![bundled(0)?, bundled(1)?, bundled(2)?];
+    let mut fonts = vec![
+        noto_sans()?,
+        corpus("NotoSansTamil-Regular.ttf")?,
+        corpus("NotoSansArabic-Regular.ttf")?,
+    ];
     let devanagari = push_system(
         &mut fonts,
         "Devanagari",
@@ -335,7 +349,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     let grey = Paint::hex(0x6c6f85ff);
 
     // Page 1: one line per non-CJK script, each in its own font.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         draw_text(
             b,
             &fonts,
@@ -384,7 +398,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 2: the CJK scripts, larger.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         draw_text(
             b,
             &fonts,
@@ -445,7 +459,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
         mixed.push_str(sample);
         mixed.push(' ');
     }
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         draw_text(
             b,
             &fonts,
@@ -466,7 +480,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 4: right-to-left text with digits.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         draw_text(
             b,
             &fonts,
@@ -505,7 +519,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 5: one variable font at four weights.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         draw_text(
             b,
             &fonts,

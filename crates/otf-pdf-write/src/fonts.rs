@@ -10,7 +10,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use otf_2d_engine_scene::FontRef;
+use otf_2d_engine_scene::{FontIdentity, FontRef, Scene};
 use otf_fonts_core::{Font, GlyphId, Instance, OutlineFormat, Style, Tag, Variations};
 use otf_fonts_subset::{GlyphSet, Subset, SubsetOptions, subset};
 use otf_pdf_doc::Store;
@@ -33,6 +33,37 @@ impl Fonts {
     pub fn add(&mut self, handle: FontRef, font: Font) {
         self.registry.insert(handle, font);
         self.index.retain(|(h, _), _| *h != handle);
+    }
+
+    /// Checks every font `scene`'s glyph runs name against the face the
+    /// scene recorded for it (2D-Engine D-97), before anything is written:
+    /// a font that was not added is [`Error::MissingFont`], and one that is
+    /// not the recorded face, or a handle the scene records no face for, is
+    /// [`Error::FontMismatch`], as 2D-Engine's renderers refuse it. Fonts
+    /// given in another order, or from another collection, are refused
+    /// instead of drawing the wrong glyphs.
+    pub fn check(&self, scene: &Scene) -> Result<()> {
+        let mut seen = HashSet::new();
+        for run in scene.glyph_runs() {
+            let handle = FontRef::new(run.font);
+            if !seen.insert(handle) {
+                continue;
+            }
+            let font = self
+                .registry
+                .get(&handle)
+                .ok_or(Error::MissingFont(handle))?;
+            let found = FontIdentity::new(font.fingerprint(), font.index());
+            let expected = scene.font_identity(handle);
+            if expected != Some(found) {
+                return Err(Error::FontMismatch {
+                    font: handle,
+                    expected,
+                    found,
+                });
+            }
+        }
+        Ok(())
     }
 
     /// The face a run naming `handle` at `coords` is drawn with: the
