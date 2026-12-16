@@ -12,8 +12,8 @@ use otf_pdf_text::TextExtractor;
 use otf_pdf_write::color::{Cmyk, Color};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    ContentTag, DrawOptions, FillRule, FontRef, Glyph, GlyphOptions, OverprintMode, Paint,
-    PaintColor, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+    ContentTag, DrawOptions, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, OverprintMode,
+    Paint, PaintColor, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
 };
 use otf_pdf_write::{Error, PdfWriter};
 
@@ -21,11 +21,34 @@ const LATIN: usize = 0;
 const TAMIL: usize = 1;
 const ARABIC: usize = 2;
 
+/// Bundled Noto Sans, then Tamil and Arabic from the corpus, in the order
+/// of `LATIN`, `TAMIL` and `ARABIC`.
 fn bundled() -> Vec<Font> {
-    otf_fonts_bundled::FONTS
-        .iter()
-        .map(|f| Font::from_bytes(f.data.into(), 0).unwrap())
-        .collect()
+    vec![
+        Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).unwrap(),
+        corpus("NotoSansTamil-Regular.ttf"),
+        corpus("NotoSansArabic-Regular.ttf"),
+    ]
+}
+
+/// A corpus font by file name.
+fn corpus(name: &str) -> Font {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/fonts")
+        .join(name);
+    Font::from_bytes(std::fs::read(path).unwrap().into(), 0).unwrap()
+}
+
+/// Records each of `fonts` under the handle it is given to the writer as
+/// (2D-Engine D-97): handle `i` is `fonts[i]`.
+fn record_fonts(b: &mut SceneBuilder<'_>, fonts: &[Font]) {
+    for (i, font) in fonts.iter().enumerate() {
+        b.add_font(
+            FontRef(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .unwrap();
+    }
 }
 
 fn writer(fonts: &[Font]) -> PdfWriter {
@@ -139,6 +162,7 @@ fn invoice() -> Vec<u8> {
     let fonts = bundled();
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    record_fonts(&mut b, &fonts);
     // A header band in CMYK, a dashed rule, then the text.
     b.fill(
         FillRule::NonZero,
@@ -234,6 +258,7 @@ fn one_line(text: &str, stack: &[usize]) -> Vec<u8> {
     let fonts = bundled();
     let mut scene = Scene::with_unit(SceneUnit::Point);
     let mut b = SceneBuilder::new(&mut scene);
+    record_fonts(&mut b, &fonts);
     draw_text(
         &mut b,
         &fonts,
@@ -326,6 +351,7 @@ fn several_pages_share_one_embedded_font() {
     for word in ["One", "Two", "Three"] {
         let mut scene = Scene::with_unit(SceneUnit::Point);
         let mut b = SceneBuilder::new(&mut scene);
+        record_fonts(&mut b, &fonts);
         draw_text(
             &mut b,
             &fonts,
@@ -387,6 +413,7 @@ fn content(bytes: &[u8]) -> String {
 fn one_page(build: impl FnOnce(&mut SceneBuilder<'_>)) -> Result<Vec<u8>, Error> {
     let mut scene = Scene::with_unit(SceneUnit::Point);
     let mut b = SceneBuilder::new(&mut scene);
+    record_fonts(&mut b, &bundled());
     build(&mut b);
     b.finish().unwrap();
     let mut w = writer(&bundled());
@@ -644,9 +671,15 @@ fn refuses_what_it_cannot_write() {
         .unwrap();
     });
     assert!(matches!(err, Err(Error::Unsupported(_))), "{err:?}");
-    // A glyph run whose font was not added.
+    // A glyph run whose font the scene records but the writer was not given.
     let mut scene = Scene::with_unit(SceneUnit::Point);
     let mut b = SceneBuilder::new(&mut scene);
+    let latin = &bundled()[LATIN];
+    b.add_font(
+        FontRef(9),
+        FontIdentity::new(latin.fingerprint(), latin.index()),
+    )
+    .unwrap();
     b.draw_glyphs(
         FontRef(9),
         10.0,
@@ -675,4 +708,183 @@ fn an_empty_scene_is_a_blank_page() {
     let doc = open(&bytes);
     assert_eq!(doc.page_count().unwrap(), 1);
     assert_eq!(extracted(&bytes).trim(), "");
+}
+
+#[test]
+fn a_created_document_takes_its_language() {
+    let mut scene = Scene::with_unit(SceneUnit::Millimeter);
+    let mut b = SceneBuilder::new(&mut scene);
+    b.fill(
+        FillRule::NonZero,
+        Affine::IDENTITY,
+        &Paint::hex(0x336699ff),
+        &rect(10.0, 10.0, 50.0, 20.0),
+    )
+    .unwrap();
+    b.finish().unwrap();
+    let mut w = PdfWriter::new();
+    w.add_scene(&scene, Size::new(210.0, 297.0)).unwrap();
+    let mut doc = w.finish().unwrap();
+    // The writer sets no language of its own.
+    assert_eq!(doc.lang(), None);
+    assert!(doc.set_lang(Some("en_GB")).is_err());
+    doc.set_lang(Some("ta-IN")).unwrap();
+    let bytes = doc.save(&SaveOptions::default()).unwrap();
+    let again = open(&bytes);
+    assert_eq!(again.lang().as_deref(), Some("ta-IN"));
+    assert!(matches!(
+        again.catalog().get(b"Lang"),
+        Some(Object::String(_))
+    ));
+    assert_eq!(again.page_count().unwrap(), 1);
+}
+
+/// A scene drawing glyph 1 at 10 pt with each of the handles `fonts`
+/// gives, recording `fonts[i]` as handle `i`.
+fn scene_with_fonts(fonts: &[Font]) -> Scene {
+    let mut scene = Scene::with_unit(SceneUnit::Point);
+    let mut b = SceneBuilder::new(&mut scene);
+    record_fonts(&mut b, fonts);
+    for i in 0..fonts.len() {
+        b.draw_glyphs(
+            FontRef(i as u32),
+            10.0,
+            Affine::translate(Vec2::new(10.0, 20.0 + 15.0 * i as f64)),
+            &Paint::hex(0x000000ff),
+            &[Glyph {
+                id: 1,
+                x: 0.0,
+                y: 0.0,
+            }],
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap();
+    }
+    b.finish().unwrap();
+    scene
+}
+
+fn identity(font: &Font) -> FontIdentity {
+    FontIdentity::new(font.fingerprint(), font.index())
+}
+
+#[test]
+fn fonts_given_in_another_order_are_refused() {
+    let fonts = bundled();
+    let (latin, tamil) = (&fonts[LATIN], &fonts[TAMIL]);
+    let scene = scene_with_fonts(&[latin.clone(), tamil.clone()]);
+    // The writer gets the same two fonts, swapped.
+    let mut w = writer(&[tamil.clone(), latin.clone()]);
+    let err = w.add_scene(&scene, Size::new(100.0, 100.0)).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "font 0 is not the face the scene was built with"
+    );
+    let Error::FontMismatch {
+        font,
+        expected,
+        found,
+    } = err
+    else {
+        panic!("{err:?}");
+    };
+    assert_eq!(font, FontRef(0));
+    assert_eq!(expected, Some(identity(latin)));
+    assert_eq!(found, identity(tamil));
+    // Nothing of the refused scene was written.
+    assert_eq!(w.page_count(), 0);
+    // Given the right fonts, the same writer writes it, and only its page.
+    w.add_font(FontRef(0), latin.clone());
+    w.add_font(FontRef(1), tamil.clone());
+    w.add_scene(&scene, Size::new(100.0, 100.0)).unwrap();
+    assert_eq!(w.page_count(), 1);
+    assert_eq!(open(&save(w)).page_count().unwrap(), 1);
+}
+
+#[test]
+fn a_font_from_another_file_is_refused_even_with_the_same_handle() {
+    let fonts = bundled();
+    let scene = scene_with_fonts(&fonts[..1]);
+    let mut w = PdfWriter::new();
+    w.add_font(FontRef(0), fonts[ARABIC].clone());
+    assert!(matches!(
+        w.add_scene(&scene, Size::new(100.0, 100.0)),
+        Err(Error::FontMismatch {
+            font: FontRef(0),
+            expected: Some(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn the_same_face_loaded_again_is_accepted() {
+    // The fingerprint is of the file's bytes, so a second load of the same
+    // file is the same face.
+    let first = bundled();
+    let again = bundled();
+    let scene = scene_with_fonts(&first);
+    let mut w = writer(&again);
+    w.add_scene(&scene, Size::new(100.0, 100.0)).unwrap();
+    assert_eq!(open(&save(w)).page_count().unwrap(), 1);
+}
+
+#[test]
+fn a_run_whose_face_the_scene_does_not_record_is_refused() {
+    // Only the low-level encoder can leave a run without a record;
+    // `SceneBuilder` refuses it with `UnknownFont`.
+    let fonts = bundled();
+    let mut scene = Scene::with_unit(SceneUnit::Point);
+    let run = scene.encode_glyph_run(
+        FontRef(0),
+        10.0,
+        &[Glyph {
+            id: 1,
+            x: 0.0,
+            y: 0.0,
+        }],
+        &GlyphOptions::default(),
+        None,
+    );
+    let transform = scene.encode_transform(Affine::IDENTITY);
+    let paint = scene.encode_paint(&Paint::hex(0x000000ff));
+    scene.encode_glyphs(run, transform, paint);
+    let mut w = writer(&fonts[..1]);
+    let err = w.add_scene(&scene, Size::new(100.0, 100.0)).unwrap_err();
+    assert_eq!(err.to_string(), "the scene records no face for font 0");
+    assert!(matches!(
+        err,
+        Error::FontMismatch {
+            font: FontRef(0),
+            expected: None,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn a_scene_builder_refuses_a_run_naming_an_unrecorded_font() {
+    // What the examples and tests guard against by recording their fonts.
+    let mut scene = Scene::with_unit(SceneUnit::Point);
+    let mut b = SceneBuilder::new(&mut scene);
+    let err = b
+        .draw_glyphs(
+            FontRef(0),
+            10.0,
+            Affine::IDENTITY,
+            &Paint::hex(0x000000ff),
+            &[Glyph {
+                id: 1,
+                x: 0.0,
+                y: 0.0,
+            }],
+            GlyphOptions::default(),
+            None,
+        )
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        otf_pdf_write::scene::EncodeError::UnknownFont(FontRef(0))
+    ));
 }

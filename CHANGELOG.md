@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 - **otf-pdf-write:** Seven creation examples with end-to-end tests:
   `hello_world` (text, links and metadata), `multilingual` (seven scripts,
@@ -18,6 +20,25 @@ versioning: [SemVer](https://semver.org/).
   `showcase` (an A5 certificate and an event ticket). The tests cover
   structure, text extraction through our extractor and poppler, rendering,
   and deterministic rebuilds.
+- **otf-pdf-doc:** The document language. `Document::set_lang` sets the
+  catalog's `/Lang` to a BCP 47 tag, written as a text string, or removes
+  it with `None`; `Document::lang` reads it back. An empty tag, or one that
+  is not well-formed by RFC 5646's grammar, is refused and leaves the
+  document unchanged; subtags are not checked against the IANA registry.
+  A document made by `otf-pdf-write` takes its language the same way as
+  its info, on the finished `Document`.
+- **otf-pdf-write:** Font identity checks (2D-Engine D-97). Before a scene
+  is written, each font its glyph runs name is compared with the face the
+  scene recorded for that handle, as (`Font::fingerprint`, `Font::index`).
+  A font given to `add_font` that is not that face, such as fonts given in
+  another order or from another collection, or a handle the scene records
+  no face for, is the new `Error::FontMismatch`, matching 2D-Engine's
+  `FontMismatch`. Nothing of the refused scene is written, so the wrong
+  glyphs are never drawn.
+- `corpus/fonts/NotoSansTamil-Regular.ttf` and
+  `NotoSansArabic-Regular.ttf`, copied from the Fonts corpus: the same
+  files `otf-fonts-bundled` 0.3 bundled, for the examples and tests that
+  set Tamil and Arabic.
 - A README banner (`docs/assets/readme-banner.png`) rendered from the
   `invoice`, `vector_print` and `showcase` examples by
   `scripts/generate-readme-banner.py`, with the source pages committed under
@@ -25,11 +46,42 @@ versioning: [SemVer](https://semver.org/).
   regenerates them (needs poppler and Pillow) and `tsr readme:assets`, part of
   `ci`, checks their presence, dimensions, completeness and size.
 
+### Changed
+- **Breaking:** Moved to Fonts 0.7 (`otf-fonts-core`, `-subset`, `-shape`,
+  and for tests `otf-fonts` and `otf-fonts-bundled`; was 0.3) and to
+  2D-Engine 0.3 (`otf-2d-engine-geom`, `-color`, `-scene`; was 0.1).
+  **otf-pdf-write:** `PdfWriter::add_font` takes the 0.7
+  `otf_fonts_core::Font` and `add_scene` the 0.3 `Scene`, the types Typeset
+  hands over. Scenes that draw text must record each font with
+  `SceneBuilder::add_font` before drawing with it, or the scene builder
+  refuses the run with `UnknownFont`; the examples and tests now do.
+- **otf-pdf-write:** `otf-fonts-bundled` 0.7 bundles Noto Sans and symbol
+  subsets in place of Noto Sans Tamil and Arabic, so the examples and tests
+  that set those scripts take them from `corpus/fonts`, by name rather than
+  by bundle position. Noto Sans itself is byte-identical.
+- **otf-pdf-write:** Example output under Fonts 0.7's layout. A line set
+  wholly in a fallback face now takes its line box from the stack's first
+  font (Fonts 0.6 and 0.7). In `showcase` the certificate's Tamil line sits
+  about 1.7 mm lower, so `docs/assets/pdfs/showcase.pdf` and
+  `docs/assets/readme-banner.png` are regenerated. `world_text` moves
+  likewise, and `typography` by float rounding; neither is committed.
+  `hello_world`, `multilingual`, `vector_print` and `invoice` are
+  byte-identical.
+- The `otf-fonts` dev-dependency is built without its default `woff`
+  feature. Nothing here reads WOFF, and `otf-fonts-woff` 0.7 pins
+  `otf-compress` 0.2, a second copy beside this project's 0.3. The tree now
+  has one copy of each `otf-*` crate.
+
 ### Fixed
 - **otf-pdf-write:** Linear-light scene colours are encoded as sRGB when
   written to PDF `DeviceRGB` and `DeviceGray`: solids (fills, strokes and
   text), gradient stops, and RGB spot alternates. The linear values had been
   written straight into the content stream, so colours rendered too dark.
+- **otf-pdf-write:** A layer's blend mode is no longer ignored. Source-over
+  is written as before; any other mode is refused with
+  `Error::Unsupported("blend mode other than source-over")` instead of being
+  drawn as source-over. 2D-Engine T6.3 (separable blend modes) must add
+  `/BM` to the writer in the same release window.
 
 ## [0.3.0] - 2026-12-09
 

@@ -11,7 +11,7 @@ use otf_pdf_syntax::OpenOptions;
 use otf_pdf_write::color::Color;
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    ColorStop, ContentTag, Dash, Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef, Paint,
+    ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Paint,
     Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
 };
 use otf_pdf_write::{PageBoxes, PdfWriter, Target};
@@ -162,7 +162,8 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                     _ => Some(SourceText::with_clusters(&text, &clusters)),
                 };
                 let (t, p) = (transform(b), paint(s, b));
-                // FontRef(1) is never added: an unknown font must be refused.
+                // FontRef(1) is recorded but never given to the writer: a
+                // missing font must be refused.
                 let font = FontRef(u32::from(b.u8() % 2));
                 s.draw_glyphs(
                     font,
@@ -201,7 +202,11 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes(data);
     let mut w = PdfWriter::new();
-    if let Ok(font) = otf_fonts_core::Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0) {
+    let font = otf_fonts_core::Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).ok();
+    let given = font
+        .as_ref()
+        .map(|f| FontIdentity::new(f.fingerprint(), f.index()));
+    if let Some(font) = font {
         w.add_font(FontRef(0), font);
     }
     // ImageRef(0) from arbitrary encoded bytes (JPEG passthrough or
@@ -219,6 +224,15 @@ fuzz_target!(|data: &[u8]| {
         };
         let mut scene = Scene::with_unit(unit);
         let mut s = SceneBuilder::new(&mut scene);
+        // Handle 0 is mostly recorded as the face the writer was given, and
+        // sometimes as another, which the writer must refuse as a mismatch
+        // (2D-Engine D-97).
+        let zero = match (given, b.u8() % 4) {
+            (Some(id), 0..=2) => id,
+            _ => FontIdentity::new(u64::from(b.u16()), u32::from(b.u8() % 2)),
+        };
+        let _ = s.add_font(FontRef(0), zero);
+        let _ = s.add_font(FontRef(1), FontIdentity::new(1, 0));
         draw(&mut s, &mut b);
         if s.finish().is_err() {
             continue;

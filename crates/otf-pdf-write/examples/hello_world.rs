@@ -11,8 +11,8 @@ use otf_fonts::{Font, LayoutOptions, Shaper, Variations, layout};
 use otf_pdf_doc::{Info, SaveOptions};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    Dash, FillRule, FontRef, Glyph, GlyphOptions, ImageRef, Paint, Sampling, Scene, SceneBuilder,
-    SceneUnit, SourceText, StrokeStyle,
+    Dash, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Paint, Sampling, Scene,
+    SceneBuilder, SceneUnit, SourceText, StrokeStyle,
 };
 use otf_pdf_write::{Bookmark, PdfWriter, Target};
 use otf_pixels::{Image, ImageDescriptor, PixelFormat};
@@ -110,10 +110,19 @@ fn gradient() -> Result<Image, Box<dyn Error>> {
 /// Adds a millimetre-sized page drawn by `draw`.
 fn add_page(
     writer: &mut PdfWriter,
+    fonts: &[Font],
     draw: impl FnOnce(&mut SceneBuilder<'_>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    // Record each font the writer is given, under the same handle, so the
+    // scene names the faces it was built with (2D-Engine D-97).
+    for (i, font) in fonts.iter().enumerate() {
+        b.add_font(
+            FontRef(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )?;
+    }
     draw(&mut b)?;
     b.finish()?;
     writer.add_scene(&scene, PAGE)?;
@@ -138,7 +147,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     let grey = Paint::hex(0x6c6f85ff);
 
     // Page 1: the cover, with the image and a link to the website.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, std::slice::from_ref(&font), |b| {
         fill(b, Rect::new(0.0, 0.0, 210.0, 70.0), 0x1e66f5ff)?;
         draw_text(b, &font, "Hello, World!", 16.0, (20.0, 16.0), &white)?;
         draw_text(
@@ -177,7 +186,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 2: colour swatches and internal links in both directions.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, std::slice::from_ref(&font), |b| {
         draw_text(b, &font, "Page Two", 14.0, (20.0, 25.0), &blue)?;
         draw_text(
             b,
@@ -206,7 +215,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 3: the end, linking back to the start.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, std::slice::from_ref(&font), |b| {
         draw_text(b, &font, "The End", 18.0, (20.0, 40.0), &blue)?;
         draw_text(
             b,

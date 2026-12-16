@@ -5,6 +5,7 @@
 
 mod document;
 mod edit;
+mod lang;
 mod pages;
 mod sanitize;
 mod save;

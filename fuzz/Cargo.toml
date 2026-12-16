@@ -20,8 +20,8 @@ otf-pdf-content = { path = "../crates/otf-pdf-content" }
 otf-pdf-font = { path = "../crates/otf-pdf-font" }
 otf-pdf-text = { path = "../crates/otf-pdf-text" }
 otf-pdf-write = { path = "../crates/otf-pdf-write" }
-otf-fonts-core = "0.3.0"
-otf-fonts-bundled = "0.3.0"
+otf-fonts-core = "0.7.0"
+otf-fonts-bundled = "0.7.0"
 
 [[bin]]
 name = "header"

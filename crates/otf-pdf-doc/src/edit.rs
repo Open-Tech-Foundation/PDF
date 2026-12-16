@@ -588,6 +588,29 @@ impl Document {
         Ok(())
     }
 
+    /// Sets the document's natural language, the catalog's `/Lang`
+    /// (§14.9.2.1), to a BCP 47 tag such as `en-GB` or `ta`, or removes it
+    /// with `None`. The tag is written as a text string, as given.
+    ///
+    /// A tag that is empty or not well-formed by RFC 5646's grammar is
+    /// refused, and the document is left as it was. Subtags are not looked
+    /// up in the IANA registry.
+    pub fn set_lang(&mut self, lang: Option<&str>) -> Result<()> {
+        let mut catalog = self.catalog();
+        match lang {
+            Some(tag) => {
+                if !crate::lang::is_well_formed(tag) {
+                    return Err(Error::syntax(0, "the language is not a BCP 47 tag"));
+                }
+                catalog.insert("Lang", text(tag));
+            }
+            None => {
+                catalog.remove(b"Lang");
+            }
+        }
+        self.set_catalog(catalog)
+    }
+
     // ---- Attachments -------------------------------------------------------
 
     /// Embeds `data` as an attachment named `name`, replacing one of the same

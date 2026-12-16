@@ -124,14 +124,16 @@ use otf_pdf::write::{PdfWriter, geom::{Affine, Size}, scene::*};
 
 let mut scene = Scene::with_unit(SceneUnit::Millimeter);
 let mut b = SceneBuilder::new(&mut scene);
+// Record the face behind each handle before drawing with it (2D-Engine D-97).
+b.add_font(FontRef(0), FontIdentity::new(font.fingerprint(), font.index()))?;
 b.fill(FillRule::NonZero, Affine::IDENTITY, &Paint::hex(0x1e66f5ff), &band)?;
 b.draw_glyphs(FontRef(0), 5.0, at, &paint, &glyphs, GlyphOptions::default(),
               Some(SourceText::with_clusters(text, &clusters)))?;
 b.finish()?;
 
 let mut writer = PdfWriter::new();
-writer.add_font(FontRef(0), font);              // otf_fonts::Font for that handle
-writer.add_scene(&scene, Size::new(210.0, 297.0))?; // one page, A4
+writer.add_font(FontRef(0), font);              // the same face, for that handle
+writer.add_scene(&scene, Size::new(210.0, 297.0))?; // one page, A4; another face is FontMismatch
 let doc = writer.finish()?;                      // fonts subset and embedded here
 let bytes = doc.save(&SaveOptions::default())?;
 ```

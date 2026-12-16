@@ -20,8 +20,8 @@ use otf_pdf_write::PdfWriter;
 use otf_pdf_write::color::Cmyk;
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    FillRule, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle,
+    FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit,
+    SourceText, StrokeStyle,
 };
 
 const LATIN: usize = 0;
@@ -30,14 +30,16 @@ const ARABIC: usize = 2;
 const DEVANAGARI: usize = 3;
 const JAPANESE: usize = 4;
 
-/// Bundled Noto Sans, Tamil and Arabic, then the corpus' Devanagari and
-/// Japanese subsets.
+/// Bundled Noto Sans, then the corpus' Tamil, Arabic, Devanagari and
+/// Japanese faces, in the order of the constants above.
 fn fonts() -> Vec<Font> {
-    let mut fonts: Vec<Font> = otf_fonts_bundled::FONTS
-        .iter()
-        .map(|f| Font::from_bytes(f.data.into(), 0).unwrap())
-        .collect();
-    for name in ["NotoSansDevanagari-Subset.ttf", "NotoSansJP-Subset.otf"] {
+    let mut fonts = vec![Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).unwrap()];
+    for name in [
+        "NotoSansTamil-Regular.ttf",
+        "NotoSansArabic-Regular.ttf",
+        "NotoSansDevanagari-Subset.ttf",
+        "NotoSansJP-Subset.otf",
+    ] {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../corpus/fonts")
             .join(name);
@@ -157,11 +159,24 @@ fn draw_text(
     }
 }
 
+/// Records each of `fonts` under the handle it is given to the writer as
+/// (2D-Engine D-97): handle `i` is `fonts[i]`.
+fn record_fonts(b: &mut SceneBuilder<'_>, fonts: &[Font]) {
+    for (i, font) in fonts.iter().enumerate() {
+        b.add_font(
+            FontRef(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )
+        .unwrap();
+    }
+}
+
 /// An A4 invoice page: a CMYK header band, a dashed rule, then the text in
 /// a 170 mm column.
 fn build(fonts: &[Font], sample: &Sample) -> Vec<u8> {
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    record_fonts(&mut b, fonts);
     let mut band = Path::builder();
     band.rect(Rect::new(0.0, 0.0, 210.0, 25.0));
     b.fill(

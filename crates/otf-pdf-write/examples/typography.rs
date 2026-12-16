@@ -2,7 +2,7 @@
 //! leading, truncation, tabs and right-to-left paragraphs.
 //!
 //! Run with `cargo run -p otf-pdf-write --example typography -- typography.pdf`.
-//! It uses only the bundled fonts, so it runs anywhere.
+//! It uses bundled Noto Sans and the corpus' Arabic face, so it runs anywhere.
 
 use std::error::Error;
 
@@ -13,7 +13,8 @@ use otf_pdf_doc::{Info, SaveOptions};
 use otf_pdf_write::PdfWriter;
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+    FontIdentity, FontRef, Glyph, GlyphOptions, Paint, Scene, SceneBuilder, SceneUnit, SourceText,
+    StrokeStyle,
 };
 
 /// A4 in millimetres.
@@ -52,12 +53,21 @@ pub const FEATURES: [(&[u8; 4], &str, &str); 5] = [
     (b"frac", "Fractions", "1/2 3/4 5/8"),
 ];
 
-/// A bundled font by index.
-fn bundled(index: usize) -> Result<Font, Box<dyn Error>> {
+/// Bundled Noto Sans: Latin, Greek, Cyrillic and Devanagari. The other
+/// bundled fonts are symbol subsets, so scripts come from the corpus.
+fn noto_sans() -> Result<Font, Box<dyn Error>> {
     let font = otf_fonts_bundled::FONTS
-        .get(index)
-        .ok_or("otf-fonts-bundled ships no font at that index")?;
+        .first()
+        .ok_or("otf-fonts-bundled ships no fonts")?;
     Ok(Font::from_bytes(font.data.into(), 0)?)
+}
+
+/// A corpus font by file name.
+fn corpus(name: &str) -> Result<Font, Box<dyn Error>> {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/fonts")
+        .join(name);
+    Ok(Font::from_bytes(std::fs::read(path)?.into(), 0)?)
 }
 
 /// Lays `text` out with `stack` and draws every shaped run, with its source
@@ -199,10 +209,19 @@ fn with_feature(size: f32, tag: &[u8; 4], value: u32) -> LayoutOptions {
 /// Adds a page drawn by `draw`.
 fn add_page(
     writer: &mut PdfWriter,
+    fonts: &[Font],
     draw: impl FnOnce(&mut SceneBuilder<'_>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    // Record each font the writer is given, under the same handle, so the
+    // scene names the faces it was built with (2D-Engine D-97).
+    for (i, font) in fonts.iter().enumerate() {
+        b.add_font(
+            FontRef(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )?;
+    }
     draw(&mut b)?;
     b.finish()?;
     writer.add_scene(&scene, PAGE)?;
@@ -211,7 +230,7 @@ fn add_page(
 
 /// Builds the whole document and returns its bytes.
 pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
-    let fonts = vec![bundled(0)?, bundled(2)?];
+    let fonts = vec![noto_sans()?, corpus("NotoSansArabic-Regular.ttf")?];
 
     let mut writer = PdfWriter::new();
     for (i, font) in fonts.iter().enumerate() {
@@ -224,7 +243,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     let faint = Paint::hex(0xd0d4ddff);
 
     // Page 1: the same paragraph in every alignment.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         label(
             b,
             &fonts,
@@ -261,7 +280,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
                 .align(align)
                 .line_height(LineHeight::Fixed(6.4));
             if align == Align::Justify {
-                options.break_words = false;
+                options.overflow_wrap = false;
             }
             label(b, &fonts, name, 4.0, (20.0, y), &grey)?;
             draw_block(
@@ -287,7 +306,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 2: one OpenType feature off and on.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         label(b, &fonts, "OpenType Features", 10.0, (20.0, 20.0), &blue)?;
         label(
             b,
@@ -334,7 +353,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 3: leading, a fixed number of lines, and an ellipsis.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         label(b, &fonts, "Leading & Truncation", 10.0, (20.0, 20.0), &blue)?;
         label(
             b,
@@ -403,7 +422,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     })?;
 
     // Page 4: tabs and right-to-left alignment.
-    add_page(&mut writer, |b| {
+    add_page(&mut writer, &fonts, |b| {
         label(b, &fonts, "Tabs & Right-to-Left", 10.0, (20.0, 20.0), &blue)?;
 
         label(b, &fonts, "Tabs every 20 spaces", 4.2, (20.0, 38.0), &grey)?;

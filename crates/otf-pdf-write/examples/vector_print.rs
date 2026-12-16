@@ -21,9 +21,9 @@ use otf_fonts::{Font, LayoutOptions, Shaper, Variations, layout};
 use otf_pdf_doc::{Info, SaveOptions};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::scene::{
-    Cap, ColorStop, Dash, DrawOptions, Extend, FillRule, FontRef, Glyph, GlyphOptions, ImageRef,
-    Join, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle, TransformRef,
+    Cap, ColorStop, Dash, DrawOptions, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Join, OverprintMode, Paint, PaintColor, Sampling, Scene, SceneBuilder,
+    SceneUnit, SourceText, StrokeStyle, TransformRef,
 };
 use otf_pdf_write::{PageBoxes, PdfWriter};
 use otf_pixels::{Image, ImageDescriptor, PixelFormat};
@@ -221,11 +221,20 @@ fn quadrants() -> Result<Image, Box<dyn Error>> {
 
 fn add_page(
     writer: &mut PdfWriter,
+    fonts: &[Font],
     extent: Size,
     draw: impl FnOnce(&mut SceneBuilder<'_>) -> Result<(), Box<dyn Error>>,
 ) -> Result<(), Box<dyn Error>> {
     let mut scene = Scene::with_unit(SceneUnit::Millimeter);
     let mut b = SceneBuilder::new(&mut scene);
+    // Record each font the writer is given, under the same handle, so the
+    // scene names the faces it was built with (2D-Engine D-97).
+    for (i, font) in fonts.iter().enumerate() {
+        b.add_font(
+            FontRef(i as u32),
+            FontIdentity::new(font.fingerprint(), font.index()),
+        )?;
+    }
     draw(&mut b)?;
     b.finish()?;
     writer.add_scene(&scene, extent)?;
@@ -888,10 +897,18 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
     writer.add_font(FontRef(0), font.clone());
     writer.add_image(ImageRef(0), quadrants()?)?;
 
-    add_page(&mut writer, A4, |b| chart_page(b, &font))?;
-    add_page(&mut writer, A4, |b| paint_page(b, &font))?;
-    add_page(&mut writer, BLEED, |b| print_page(b, &font))?;
-    add_page(&mut writer, A4, |b| image_page(b, &font))?;
+    add_page(&mut writer, std::slice::from_ref(&font), A4, |b| {
+        chart_page(b, &font)
+    })?;
+    add_page(&mut writer, std::slice::from_ref(&font), A4, |b| {
+        paint_page(b, &font)
+    })?;
+    add_page(&mut writer, std::slice::from_ref(&font), BLEED, |b| {
+        print_page(b, &font)
+    })?;
+    add_page(&mut writer, std::slice::from_ref(&font), A4, |b| {
+        image_page(b, &font)
+    })?;
 
     writer.set_page_boxes(
         2,

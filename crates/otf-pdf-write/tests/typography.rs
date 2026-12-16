@@ -17,8 +17,17 @@ use otf_pdf_doc::Document;
 use otf_pdf_syntax::OpenOptions;
 use otf_pdf_text::TextExtractor;
 
-fn font(index: usize) -> Font {
-    Font::from_bytes(otf_fonts_bundled::FONTS[index].data.into(), 0).unwrap()
+/// Bundled Noto Sans.
+fn latin() -> Font {
+    Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).unwrap()
+}
+
+/// A corpus font by file name.
+fn corpus(name: &str) -> Font {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../corpus/fonts")
+        .join(name);
+    Font::from_bytes(std::fs::read(path).unwrap().into(), 0).unwrap()
 }
 
 fn shapers(stack: &[&Font]) -> Vec<Shaper> {
@@ -135,7 +144,7 @@ fn four_pages_extract_back() {
 
 #[test]
 fn features_have_visible_effects() {
-    let latin = font(0);
+    let latin = latin();
     for (tag, name, sample) in typography::FEATURES {
         let off = with_feature(7.0, tag, 0);
         let on = with_feature(7.0, tag, 1);
@@ -154,13 +163,13 @@ fn features_have_visible_effects() {
 
 #[test]
 fn justification_fills_the_measure_and_other_alignments_hold() {
-    let latin = font(0);
+    let latin = latin();
 
     let mut justify = LayoutOptions::new(5.0)
         .width(150.0)
         .align(Align::Justify)
         .line_height(LineHeight::Fixed(6.4));
-    justify.break_words = false;
+    justify.overflow_wrap = false;
     let block = laid(typography::PARAGRAPH, &[&latin], &justify);
     assert!(block.lines.len() >= 3);
     for line in &block.lines[..block.lines.len() - 1] {
@@ -195,7 +204,7 @@ fn justification_fills_the_measure_and_other_alignments_hold() {
 
 #[test]
 fn truncation_keeps_three_lines_and_marks_the_cut() {
-    let latin = font(0);
+    let latin = latin();
     let options = LayoutOptions::new(4.6)
         .width(150.0)
         .line_height(LineHeight::Fixed(6.4))
@@ -212,7 +221,7 @@ fn truncation_keeps_three_lines_and_marks_the_cut() {
 
 #[test]
 fn tabs_land_on_the_same_stop() {
-    let latin = font(0);
+    let latin = latin();
     let mut options = LayoutOptions::new(6.0);
     options.tab_size = 20.0;
     let block = laid(typography::TABLE, &[&latin], &options);
@@ -243,8 +252,8 @@ fn tabs_land_on_the_same_stop() {
 
 #[test]
 fn right_to_left_lines_are_laid_right_aligned() {
-    let latin = font(0);
-    let arabic = font(2);
+    let latin = latin();
+    let arabic = corpus("NotoSansArabic-Regular.ttf");
 
     let mut right = LayoutOptions::new(5.6)
         .width(150.0)
