@@ -480,7 +480,7 @@ dependencies = [
 
 [[package]]
 name = "otf-pdf"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-pdf-content",
  "otf-pdf-doc",
@@ -492,14 +492,14 @@ dependencies = [
 
 [[package]]
 name = "otf-pdf-cli"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-pdf",
 ]
 
 [[package]]
 name = "otf-pdf-content"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-pdf-doc",
  "otf-pdf-syntax",
@@ -507,7 +507,7 @@ dependencies = [
 
 [[package]]
 name = "otf-pdf-doc"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "md-5",
  "otf-pdf-syntax",
@@ -515,7 +515,7 @@ dependencies = [
 
 [[package]]
 name = "otf-pdf-font"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-fonts-core",
  "otf-pdf-content",
@@ -525,7 +525,7 @@ dependencies = [
 
 [[package]]
 name = "otf-pdf-syntax"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aes",
  "cbc",
@@ -537,7 +537,7 @@ dependencies = [
 
 [[package]]
 name = "otf-pdf-text"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-fonts-shape",
  "otf-pdf-content",
@@ -548,7 +548,7 @@ dependencies = [
 
 [[package]]
 name = "otf-pdf-write"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "otf-2d-engine-color",
  "otf-2d-engine-geom",

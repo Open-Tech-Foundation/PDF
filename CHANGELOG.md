@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-16
+
 ### Added
 - **otf-pdf-write:** Seven creation examples with end-to-end tests:
   `hello_world` (text, links and metadata), `multilingual` (seven scripts,
