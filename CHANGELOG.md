@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
 ### Added
 - **otf-pdf-write:** Box shadows (2D-Engine D-99, D49), for Tailwind's
   `shadow-*` and `inset-shadow-*`. Each shadow is written as Chrome prints
