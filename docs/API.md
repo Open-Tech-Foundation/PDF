@@ -147,6 +147,7 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Layers: clip, opacity | `q`/clip/`Q`; transparency group for opacity |
 | Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask |
 | Images (`add_image`, `add_encoded_image`), drawn or as a fill paint | Image XObjects: JPEG as it is, others Flate with a soft mask for alpha |
+| Box shadows (`SceneBuilder::box_shadow`), outer and inset | The shadow's density as a 150 dpi `DeviceGray` image in a luminosity soft mask, its colour filled under it, clipped by the box's vector path (`set_shadow_resolution`, `set_max_mask_pixels`) |
 | Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
 | Content tags (role, alt, lang) | Marked content (`BDC`/`EMC`) |
 

@@ -4,10 +4,10 @@
 use std::collections::BTreeMap;
 
 use otf_2d_engine_color::{BlendMode, ColorSpace, ProcessColor, linear_to_srgb};
-use otf_2d_engine_geom::{Affine, Rect};
+use otf_2d_engine_geom::{Affine, Path, Rect};
 use otf_2d_engine_scene::{
-    Cap, ClipElement, DrawItem, FillRule, Glyph, GlyphRunView, ImageRef, Join, OverprintMode,
-    Paint, PaintColor, ResolvedScene, Sampling, StrokeView,
+    BoxShadow, Cap, ClipElement, DrawItem, FillRule, Glyph, GlyphRunView, ImageRef, Join,
+    OverprintMode, Paint, PaintColor, ResolvedScene, Sampling, StrokeView,
 };
 use otf_pdf_syntax::{Dict, Name, Object, PdfString};
 
@@ -15,7 +15,8 @@ use crate::content::{Content, num};
 use crate::fonts::{FontEntry, Fonts, resource_name};
 use crate::gradient::{self, Alpha, GradientInk, Placement};
 use crate::images::ImageEntry;
-use crate::resources::{GraphicsState, Mask, Resources, text_string};
+use crate::resources::{GraphicsState, Mask, MaskImage, MaskSource, Resources, text_string};
+use crate::shadow::ShadowOptions;
 use crate::{Error, Result};
 
 /// Writes pages into the writer's shared state.
@@ -24,6 +25,10 @@ pub(crate) struct PageWriter<'w> {
     pub images: &'w mut BTreeMap<ImageRef, ImageEntry>,
     pub streams: &'w mut Vec<Content>,
     pub resources: &'w mut Resources,
+    /// How box shadows are rasterized.
+    shadows: ShadowOptions,
+    /// Points per scene unit; set by [`write`](Self::write).
+    scale: f64,
     /// Scene units → the page's default space, and the page in scene units;
     /// set by [`write`](Self::write).
     page_base: Affine,
@@ -75,12 +80,15 @@ impl<'w> PageWriter<'w> {
         images: &'w mut BTreeMap<ImageRef, ImageEntry>,
         streams: &'w mut Vec<Content>,
         resources: &'w mut Resources,
+        shadows: ShadowOptions,
     ) -> Self {
         Self {
             fonts,
             images,
             streams,
             resources,
+            shadows,
+            scale: 1.0,
             page_base: Affine::IDENTITY,
             page: Rect::new(0.0, 0.0, 0.0, 0.0),
             in_form: false,
@@ -102,6 +110,7 @@ impl<'w> PageWriter<'w> {
         let base = [scale, 0.0, 0.0, -scale, 0.0, height * scale];
         current.nums(b"cm", &base);
         self.page_base = Affine::new(base);
+        self.scale = scale;
         self.page = Rect::new(0.0, 0.0, width, height);
         self.in_form = false;
 
@@ -195,6 +204,12 @@ impl<'w> PageWriter<'w> {
                     self.image(&mut current, image, sampling)?;
                     current.op(b"Q", Vec::new());
                 }
+                DrawItem::Shadow {
+                    shadow,
+                    transform,
+                    paint,
+                    ..
+                } => self.shadow(&mut current, resolved, &shadow, transform, &paint)?,
                 DrawItem::BeginLayer {
                     blend,
                     alpha,
@@ -342,7 +357,7 @@ impl<'w> PageWriter<'w> {
                             Alpha::Mask(shading) => InkAlpha {
                                 alpha: None,
                                 mask: Some(self.resources.mask(Mask {
-                                    shading,
+                                    source: MaskSource::Shading(shading),
                                     transform: transform.as_coefficients(),
                                     bbox: [self.page.x0, self.page.y0, self.page.x1, self.page.y1],
                                 })),
@@ -366,6 +381,76 @@ impl<'w> PageWriter<'w> {
             alpha: (alpha < 1.0).then_some(alpha.max(0.0)),
             mask: None,
         })
+    }
+
+    /// Draws a box shadow (D49): its density, rendered by
+    /// `otf_2d_engine_raster::shadow_mask`, is a soft mask, and the shadow's
+    /// colour is filled under it, so the colour is written as exactly as
+    /// any fill, CMYK and spot inks included. The fill is clipped to outside
+    /// the box (inside it, for an inset shadow) by the box's own path, so
+    /// that edge stays sharp at any zoom.
+    fn shadow(
+        &mut self,
+        content: &mut Content,
+        resolved: &ResolvedScene<'_>,
+        shadow: &BoxShadow,
+        transform: Affine,
+        paint: &Paint,
+    ) -> Result<()> {
+        let Some(scale) = self.shadows.scale(transform, self.scale) else {
+            // Collapsed to a line or a point: nothing shows.
+            return Ok(());
+        };
+        let limit = self.shadows.max_pixels;
+        let too_large = || Error::ShadowTooLarge {
+            pixels: crate::shadow::mask_pixels(shadow, scale).unwrap_or(u64::MAX),
+            limit,
+        };
+        let cap = usize::try_from(limit).unwrap_or(usize::MAX);
+        let mask = otf_2d_engine_raster::shadow_mask(shadow, scale, cap).ok_or_else(too_large)?;
+        let (bx, radii) = shadow.box_shape();
+        let empty_box = bx.width() <= 0.0 || bx.height() <= 0.0;
+        if mask.width == 0 || mask.height == 0 || (shadow.inset && empty_box) {
+            return Ok(());
+        }
+        let area = mask.rect;
+        let image = self.resources.mask_image(MaskImage {
+            width: mask.width,
+            height: mask.height,
+            samples: mask.alpha,
+        });
+        // The unit square, first row at the top, onto the mask's area, then
+        // into scene units.
+        let place = Affine::new([area.width(), 0.0, 0.0, -area.height(), area.x0, area.y1]);
+        let bounds = transform.transform_rect_bbox(area);
+        let soft_mask = self.resources.mask(Mask {
+            source: MaskSource::Image(image),
+            transform: (transform * place).as_coefficients(),
+            bbox: [bounds.x0, bounds.y0, bounds.x1, bounds.y1],
+        });
+
+        content.op(b"q", Vec::new());
+        let ink = self.set_ink(content, resolved, paint, false, transform)?;
+        self.set_state(content, ink.alpha, None, Some(soft_mask), None, false);
+        // The clip: the box's path, and for an outer shadow the mask's area
+        // around it, even-odd, so the shadow shows only outside the box.
+        let mut clip = Path::builder();
+        if !shadow.inset {
+            clip.rect(area);
+        }
+        if !empty_box {
+            clip.rounded_rect(bx, radii);
+        }
+        content.path(clip.finish().elements(), transform);
+        let rule: &[u8] = if shadow.inset { b"W" } else { b"W*" };
+        content.op(rule, Vec::new());
+        content.op(b"n", Vec::new());
+        let mut fill = Path::builder();
+        fill.rect(area);
+        content.path(fill.finish().elements(), transform);
+        content.op(b"f", Vec::new());
+        content.op(b"Q", Vec::new());
+        Ok(())
     }
 
     /// Draws `image` over its image space, `[0, w] × [0, h]` with rows going

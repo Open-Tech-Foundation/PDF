@@ -64,6 +64,10 @@ otf-fonts-bundled = "0.7.0"
 otf-2d-engine-geom = "0.4.0"
 otf-2d-engine-color = "0.4.0"
 otf-2d-engine-scene = "0.4.0"
+# Box shadow masks (D49): the function the CPU renderer evaluates.
+otf-2d-engine-raster = "0.4.0"
+# Tests only: the reference render shadows are compared with.
+otf-2d-engine-cpu = "0.4.0"
 
 # Crypto (RustCrypto). Same versions as es-runtime's workspace (D3): the
 # `cipher` 0.4 generation for block/stream ciphers and `digest` 0.11 for

@@ -31,7 +31,9 @@
 //! through [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`]
 //! (D40). Links and bookmarks are added with [`PdfWriter::add_link`] and
 //! [`PdfWriter::set_bookmarks`] (D41); page boxes for print with
-//! [`PdfWriter::set_page_boxes`] (D46). Variable fonts are drawn at each
+//! [`PdfWriter::set_page_boxes`] (D46). Box shadows are images of their
+//! density used as soft masks, at [`PdfWriter::set_shadow_resolution`]
+//! (D49). Variable fonts are drawn at each
 //! run's position and CFF2 fonts embedded as CFF (D42). Document info is set
 //! on the finished [`Document`] with `set_info`, and its language (the
 //! catalog's `/Lang`) with `set_lang`. What this version cannot
@@ -46,6 +48,7 @@ mod images;
 mod links;
 mod page;
 mod resources;
+mod shadow;
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -65,7 +68,9 @@ use crate::fonts::Fonts;
 use crate::images::ImageEntry;
 pub use crate::links::{Bookmark, Target};
 use crate::links::{Link, PageSpace};
-use crate::resources::Resources;
+use crate::resources::{MaskSource, Resources};
+use crate::shadow::ShadowOptions;
+pub use crate::shadow::{DEFAULT_MAX_MASK_PIXELS, DEFAULT_SHADOW_RESOLUTION};
 
 /// The 2D-Engine colour types scenes are painted with, re-exported so that a
 /// caller uses the same version this crate reads.
@@ -122,6 +127,17 @@ pub enum Error {
         /// The face given to the writer.
         found: FontIdentity,
     },
+    /// A box shadow's mask would have more pixels than the writer's limit
+    /// ([`PdfWriter::set_max_mask_pixels`]). Nothing of the scene is
+    /// written; lower the shadow resolution or raise the limit.
+    ShadowTooLarge {
+        /// The pixels the mask would have.
+        pixels: u64,
+        /// The limit.
+        limit: u64,
+    },
+    /// A shadow resolution that is not finite and positive.
+    InvalidResolution,
     /// The scene uses something this version cannot write yet.
     Unsupported(&'static str),
 }
@@ -155,6 +171,13 @@ impl fmt::Display for Error {
                 ),
                 None => write!(f, "the scene records no face for font {}", font.index()),
             },
+            Error::ShadowTooLarge { pixels, limit } => write!(
+                f,
+                "a box shadow's mask needs {pixels} pixels, over the limit of {limit}"
+            ),
+            Error::InvalidResolution => {
+                write!(f, "the shadow resolution must be positive and finite")
+            }
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
     }
@@ -234,6 +257,7 @@ pub struct PdfWriter {
     streams: Vec<Content>,
     pages: Vec<PageRecord>,
     resources: Resources,
+    shadows: ShadowOptions,
 }
 
 impl PdfWriter {
@@ -256,6 +280,28 @@ impl PdfWriter {
     /// refused with [`Error::FontMismatch`] when it is written.
     pub fn add_font(&mut self, handle: FontRef, font: otf_fonts_core::Font) {
         self.fonts.add(handle, font);
+    }
+
+    /// The resolution box shadows' masks are rendered at, in pixels per
+    /// inch on the page: [`DEFAULT_SHADOW_RESOLUTION`] (150) unless set.
+    /// It applies to pages added from now on. A shadow's edge against its
+    /// box is a vector path at any resolution; this sets how finely the
+    /// blur is sampled. [`Error::InvalidResolution`] for a value that is
+    /// not finite and positive.
+    pub fn set_shadow_resolution(&mut self, dpi: f64) -> Result<()> {
+        if !(dpi.is_finite() && dpi > 0.0) {
+            return Err(Error::InvalidResolution);
+        }
+        self.shadows.dpi = dpi;
+        Ok(())
+    }
+
+    /// The most pixels one box shadow's mask may have:
+    /// [`DEFAULT_MAX_MASK_PIXELS`] (2²⁴) unless set. A page with a shadow
+    /// whose mask would have more is refused with
+    /// [`Error::ShadowTooLarge`], never drawn without its shadow.
+    pub fn set_max_mask_pixels(&mut self, pixels: u64) {
+        self.shadows.max_pixels = pixels;
     }
 
     /// The image that image draws and image paints naming `handle` show:
@@ -347,11 +393,13 @@ impl PdfWriter {
             return Err(Error::InvalidPageSize);
         }
         self.fonts.check(resolved.scene())?;
+        shadow::check(resolved, scale, &self.shadows)?;
         let mut writer = page::PageWriter::new(
             &mut self.fonts,
             &mut self.images,
             &mut self.streams,
             &mut self.resources,
+            self.shadows,
         );
         let content = writer.write(resolved, scale, width, height)?;
         self.pages.push(PageRecord {
@@ -415,19 +463,52 @@ impl PdfWriter {
             );
             xobjects.insert(form.name.as_str(), *id);
         }
+        // Mask images, each embedded once however many masks draw it.
+        let mut mask_image_ids = Vec::with_capacity(self.resources.mask_images().len());
+        for image in self.resources.mask_images() {
+            let mut dict = Dict::new();
+            dict.insert("Type", Name::from("XObject"));
+            dict.insert("Subtype", Name::from("Image"));
+            dict.insert("Width", i64::from(image.width));
+            dict.insert("Height", i64::from(image.height));
+            dict.insert("ColorSpace", Name::from("DeviceGray"));
+            dict.insert("BitsPerComponent", 8i64);
+            dict.insert("Interpolate", true);
+            dict.insert("Filter", Name::from("FlateDecode"));
+            let raw = otf_pdf_syntax::filters::flate_encode(&image.samples)?;
+            mask_image_ids.push(store.add(Object::Stream(Stream {
+                dict,
+                raw: raw.into(),
+            }))?);
+        }
         // Soft masks: a transparency group in DeviceGray whose luminosity is
-        // the gradient's alpha, drawn in the space the mask is set in.
+        // the alpha (a gradient's, or a shadow's density), drawn in the
+        // space the mask is set in.
         let mut mask_ids = Vec::with_capacity(self.resources.masks().len());
         for mask in self.resources.masks() {
             let mut content = Content::default();
             content.op(b"q", Vec::new());
             content.nums(b"cm", &mask.transform);
-            content.op(b"sh", vec![Object::Name(Name::from("Sh0"))]);
-            content.op(b"Q", Vec::new());
-            let mut shadings = Dict::new();
-            shadings.insert("Sh0", mask.shading.clone());
             let mut resources = Dict::new();
-            resources.insert("Shading", shadings);
+            match &mask.source {
+                MaskSource::Shading(shading) => {
+                    content.op(b"sh", vec![Object::Name(Name::from("Sh0"))]);
+                    let mut shadings = Dict::new();
+                    shadings.insert("Sh0", shading.clone());
+                    resources.insert("Shading", shadings);
+                }
+                MaskSource::Image(index) => {
+                    let id = usize::try_from(*index)
+                        .ok()
+                        .and_then(|i| mask_image_ids.get(i))
+                        .ok_or(Error::Unsupported("a soft mask without its image"))?;
+                    content.op(b"Do", vec![Object::Name(Name::from("Im0"))]);
+                    let mut images = Dict::new();
+                    images.insert("Im0", *id);
+                    resources.insert("XObject", images);
+                }
+            }
+            content.op(b"Q", Vec::new());
             let mut group = Dict::new();
             group.insert("Type", Name::from("Group"));
             group.insert("S", Name::from("Transparency"));

@@ -8,6 +8,24 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **otf-pdf-write:** Box shadows (2D-Engine D-99, D49), for Tailwind's
+  `shadow-*` and `inset-shadow-*`. Each shadow is written as Chrome prints
+  one: its density, rendered by `otf_2d_engine_raster::shadow_mask`, is a
+  `DeviceGray` image in a luminosity soft mask, and the shadow's colour is
+  filled under it, so RGB stays exact and CMYK and spot inks pass through.
+  An outer shadow is clipped to outside its box and an inset one to inside
+  it by the box's vector path, so the edge stays sharp. Equal masks share
+  one image. `PdfWriter::set_shadow_resolution` sets the mask's resolution
+  (150 dpi at the page's scale by default) and `set_max_mask_pixels` its
+  limit (2²⁴ by default); a mask over the limit is the new
+  `Error::ShadowTooLarge`, before anything of the page is written. A
+  resolution that is not finite and positive is `Error::InvalidResolution`.
+  Compared with 2D-Engine's CPU render in poppler: Tailwind's `shadow-sm` to
+  `shadow-2xl` and `inset-shadow-sm`, a zero-blur shadow, shadows past the
+  page's edge and in a translucent layer; text extraction is unchanged. The
+  writer fuzz target draws shadows.
+
 ### Changed
 - **Breaking:** Moved to 2D-Engine 0.4 (`otf-2d-engine-geom`, `-color`,
   `-scene`; was 0.3) and `otf-pixels` 0.8 (was 0.7). **otf-pdf-write:**

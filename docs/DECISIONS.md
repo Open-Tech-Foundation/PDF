@@ -278,3 +278,13 @@ The six reading targets fuzz what a PDF file feeds us. The writer's inputs are t
 - A font not given to the writer is still `Error::MissingFont`, checked first.
 - The fingerprint is of the font file's bytes, so the same file loaded twice is the same face. It catches mistakes; it is not an integrity check.
 
+
+## D49: Box shadows
+2D-Engine 0.4 scenes draw box shadows (its D-99), for Tailwind's `shadow-*` and `inset-shadow-*`. PDF has no blur, so a shadow is written as Chrome prints one: an image of its density under a vector clip.
+- **The mask** is `otf_2d_engine_raster::shadow_mask`, the function 2D-Engine's CPU renderer evaluates, so the two agree by construction. It is an 8-bit `DeviceGray` image over the shadow's extent, Flate-compressed and marked `/Interpolate`. A luminosity soft mask (`/SMask` in an `ExtGState`) draws it, in a `DeviceGray` transparency group, in the shadow's local space. Equal masks share one image, so a grid of identical cards embeds it once.
+- **The colour is a fill, not image samples.** The shadow's colour is filled over the mask's area, under the soft mask, with the same operators as any fill: RGB exact rather than quantised to 8 bits, and CMYK and spot inks pass through as themselves. Constant alpha is the state's `ca`.
+- **The box's edge is a vector path.** An outer shadow is clipped to the mask's area minus the box (even-odd), an inset one to the box, with the box's rounded corners as curves. Only the blur is sampled, so the edge stays sharp at any zoom or print resolution.
+- **Resolution** is a writer option: `set_shadow_resolution`, 150 dpi by default, at the page's scale (points per unit × the transform's longer axis), for pages added afterwards.
+- **Limit.** `set_max_mask_pixels`, 2²⁴ by default. A mask over it is `Error::ShadowTooLarge`, checked for every shadow before anything of the page is written: a shadow is never dropped or drawn coarser to fit.
+- **Checked** against 2D-Engine's CPU render of the same sRGB scene, Tailwind's `shadow-sm` to `shadow-2xl` and `inset-shadow-sm`, a zero-blur shadow, shadows past the page's edge, and a shadow in a translucent layer. Poppler's Cairo backend at 96 dpi is within 2 codes away from the box's edge and 6 on it (16 for dense shadows). Poppler's Splash and Ghostscript, shrinking the 150 dpi mask to 96 dpi, sample it about a pixel off, which darkens small shadows by up to 15 codes next to the box. Both match from 192 dpi up, where they enlarge the mask, so the test checks Splash at 192 dpi. That is how those renderers scale soft masks, not the file. Text extraction is unchanged by shadows, through our extractor and `pdftotext`.
+- The writer fuzz target draws shadows with arbitrary values, resolution and limit (D47).
