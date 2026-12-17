@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use otf_2d_engine_color::{BlendMode, ColorSpace, ProcessColor, linear_to_srgb};
+use otf_2d_engine_color::{BlendMode, BlendSpace, ColorSpace, ProcessColor, linear_to_srgb};
 use otf_2d_engine_geom::{Affine, Path, Rect};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ClipElement, DrawItem, FillRule, Glyph, GlyphRunView, ImageRef, Join,
@@ -29,6 +29,11 @@ pub(crate) struct PageWriter<'w> {
     shadows: ShadowOptions,
     /// Points per scene unit; set by [`write`](Self::write).
     scale: f64,
+    /// Whether the scene composites in sRGB (2D-Engine D-100), and whether
+    /// the page written so far uses transparency; set by
+    /// [`write`](Self::write).
+    srgb: bool,
+    transparent: bool,
     /// Scene units → the page's default space, and the page in scene units;
     /// set by [`write`](Self::write).
     page_base: Affine,
@@ -89,6 +94,8 @@ impl<'w> PageWriter<'w> {
             resources,
             shadows,
             scale: 1.0,
+            srgb: false,
+            transparent: false,
             page_base: Affine::IDENTITY,
             page: Rect::new(0.0, 0.0, 0.0, 0.0),
             in_form: false,
@@ -96,14 +103,18 @@ impl<'w> PageWriter<'w> {
     }
 
     /// Writes `resolved` as a page `width` × `height` units at `scale`
-    /// points per unit and returns its stream index.
+    /// points per unit and returns its stream index, and whether the page
+    /// needs a transparency group blending in sRGB (D50): an sRGB scene
+    /// that uses transparency.
     pub fn write(
         &mut self,
         resolved: &ResolvedScene<'_>,
         scale: f64,
         width: f64,
         height: f64,
-    ) -> Result<usize> {
+    ) -> Result<(usize, bool)> {
+        self.srgb = resolved.blend_space() == BlendSpace::Srgb;
+        self.transparent = false;
         let mut stack: Vec<(Content, Layer)> = Vec::new();
         let mut current = Content::default();
         // Scene units, y down, origin top-left → PDF points, y up.
@@ -265,7 +276,8 @@ impl<'w> PageWriter<'w> {
                         let index = self.streams.len();
                         self.streams.push(group);
                         let bbox = [bounds.x0, bounds.y0, bounds.x1, bounds.y1];
-                        let name = self.resources.form(index, bbox);
+                        let name = self.resources.form(index, bbox, self.srgb);
+                        self.transparent = true;
                         current.op(b"q", Vec::new());
                         match clip {
                             Some(ClipOwned::Rect(r)) => clip_rect(&mut current, r),
@@ -313,7 +325,7 @@ impl<'w> PageWriter<'w> {
         }
         let index = self.streams.len();
         self.streams.push(current);
-        Ok(index)
+        Ok((index, self.srgb && self.transparent))
     }
 
     /// Sets the fill (or stroke) colour for `paint`, a draw under
@@ -463,6 +475,7 @@ impl<'w> PageWriter<'w> {
             .ok_or(Error::MissingImage(image))?;
         let (w, h) = entry.size();
         let (w, h) = (f64::from(w), f64::from(h));
+        self.transparent |= entry.has_alpha();
         let name = entry.draw(image, sampling);
         content.nums(b"cm", &[w, 0.0, 0.0, -h, 0.0, h]);
         content.op(b"Do", vec![Object::Name(name)]);
@@ -514,6 +527,12 @@ impl<'w> PageWriter<'w> {
             nonzero: overprint == Some(OverprintMode::Nonzero),
             soft_mask,
         };
+        if state.fill_alpha != GraphicsState::OPAQUE.fill_alpha
+            || state.stroke_alpha != GraphicsState::OPAQUE.stroke_alpha
+            || state.soft_mask.is_some()
+        {
+            self.transparent = true;
+        }
         if !state.is_default() {
             let name = self.resources.state(state);
             content.op(b"gs", vec![Object::Name(name)]);

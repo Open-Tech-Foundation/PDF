@@ -145,6 +145,7 @@ let bytes = doc.save(&SaveOptions::default())?;
 | RGB (wide gamut converted to sRGB), CMYK, spot colours | `DeviceRGB`/`DeviceGray`, `DeviceCMYK`, `Separation` |
 | Alpha, overprint | `ExtGState` (`ca`/`CA`, `op`/`OP`, `OPM`) |
 | Layers: clip, opacity | `q`/clip/`Q`; transparency group for opacity |
+| Blend space `Srgb` (`SceneBuilder::set_blend_space`) | Pages and layer forms with transparency blend in `DeviceRGB` (`/Group /S /Transparency /CS /DeviceRGB`); linear-light scenes name no space |
 | Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask |
 | Images (`add_image`, `add_encoded_image`), drawn or as a fill paint | Image XObjects: JPEG as it is, others Flate with a soft mask for alpha |
 | Box shadows (`SceneBuilder::box_shadow`), outer and inset | The shadow's density as a 150 dpi `DeviceGray` image in a luminosity soft mask, its colour filled under it, clipped by the box's vector path (`set_shadow_resolution`, `set_max_mask_pixels`) |

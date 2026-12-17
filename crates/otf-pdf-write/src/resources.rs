@@ -119,6 +119,8 @@ pub(crate) struct Form {
     pub content: usize,
     /// Bounding box in page space (scene units).
     pub bbox: [f64; 4],
+    /// Blended in sRGB: its group names `DeviceRGB` (D50).
+    pub srgb: bool,
 }
 
 /// A luminosity soft mask: a `DeviceGray` transparency group, drawn over
@@ -232,12 +234,13 @@ impl Resources {
     }
 
     /// Registers a layer group and returns its `/XObject` name.
-    pub fn form(&mut self, content: usize, bbox: [f64; 4]) -> Name {
+    pub fn form(&mut self, content: usize, bbox: [f64; 4], srgb: bool) -> Name {
         let name = format!("X{}", self.forms.len());
         self.forms.push(Form {
             name: name.clone(),
             content,
             bbox,
+            srgb,
         });
         Name::from(name.as_str())
     }

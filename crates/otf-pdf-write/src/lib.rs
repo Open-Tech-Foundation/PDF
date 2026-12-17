@@ -239,6 +239,8 @@ struct PageRecord {
     space: PageSpace,
     /// Its crop, bleed, trim and art boxes.
     boxes: PageBoxes,
+    /// A transparency group blending in sRGB (D50).
+    srgb_group: bool,
 }
 
 /// Writes scenes as the pages of a new PDF.
@@ -401,12 +403,13 @@ impl PdfWriter {
             &mut self.resources,
             self.shadows,
         );
-        let content = writer.write(resolved, scale, width, height)?;
+        let (content, srgb_group) = writer.write(resolved, scale, width, height)?;
         self.pages.push(PageRecord {
             content,
             size: (width * scale, height * scale),
             space: PageSpace { scale, height },
             boxes: PageBoxes::default(),
+            srgb_group,
         });
         Ok(())
     }
@@ -448,10 +451,7 @@ impl PdfWriter {
             dict.insert("Type", Name::from("XObject"));
             dict.insert("Subtype", Name::from("Form"));
             dict.insert("BBox", rect_array(form.bbox));
-            let mut group = Dict::new();
-            group.insert("Type", Name::from("Group"));
-            group.insert("S", Name::from("Transparency"));
-            dict.insert("Group", group);
+            dict.insert("Group", transparency_group(form.srgb));
             dict.insert("Resources", resources_id);
             let raw = write_content(&content.ops)?;
             store.set(
@@ -547,6 +547,9 @@ impl PdfWriter {
             let mut dict = Dict::new();
             dict.insert("MediaBox", rect_array([0.0, 0.0, page.size.0, page.size.1]));
             page.boxes.write(&mut dict, page.space);
+            if page.srgb_group {
+                dict.insert("Group", transparency_group(true));
+            }
             dict.insert("Resources", resources_id);
             dict.insert("Contents", contents);
             pages.push(dict);
@@ -595,6 +598,19 @@ fn points_per_unit(unit: SceneUnit) -> Option<f64> {
         SceneUnit::Pixel => Some(0.75),
         _ => None,
     }
+}
+
+/// A transparency group's dictionary: blending in `DeviceRGB` for an sRGB
+/// scene, so every viewer mixes translucency as the scene says (D50), and
+/// in the space a viewer chooses for a linear-light one, as before.
+fn transparency_group(srgb: bool) -> Dict {
+    let mut group = Dict::new();
+    group.insert("Type", Name::from("Group"));
+    group.insert("S", Name::from("Transparency"));
+    if srgb {
+        group.insert("CS", Name::from("DeviceRGB"));
+    }
+    group
 }
 
 fn rect_array(r: [f64; 4]) -> Object {

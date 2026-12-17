@@ -25,6 +25,19 @@ versioning: [SemVer](https://semver.org/).
   `shadow-2xl` and `inset-shadow-sm`, a zero-blur shadow, shadows past the
   page's edge and in a translucent layer; text extraction is unchanged. The
   writer fuzz target draws shadows.
+- **otf-pdf-write:** The blend space (2D-Engine D-100, D50). A page of a
+  scene that composites in sRGB (`SceneBuilder::set_blend_space(
+  BlendSpace::Srgb)`) and uses transparency is a transparency group
+  blending in `DeviceRGB` (`/Group << /S /Transparency /CS /DeviceRGB >>`),
+  and so is each translucent layer's form, so viewers mix translucency as
+  the scene says rather than in a space of their own: 60% white over black
+  renders 153, as the engine and Chrome draw it. Transparency is alpha
+  below 1, a soft mask, a translucent layer or an image with alpha; a page
+  without it is written byte for byte as before. Linear-light scenes, the
+  default, are written as before: their translucency still renders as
+  sRGB mixing in viewers (153 where the engine gives 203), the difference
+  2D-Engine's D-62 leaves to writers. The writer fuzz target sets either
+  space.
 
 ### Changed
 - **Breaking:** Moved to 2D-Engine 0.4 (`otf-2d-engine-geom`, `-color`,

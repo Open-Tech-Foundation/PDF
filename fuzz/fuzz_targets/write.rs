@@ -8,7 +8,7 @@
 use libfuzzer_sys::fuzz_target;
 use otf_pdf_doc::{Document, SaveOptions};
 use otf_pdf_syntax::OpenOptions;
-use otf_pdf_write::color::Color;
+use otf_pdf_write::color::{BlendSpace, Color};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, RectRadii, Size, Vec2};
 use otf_pdf_write::scene::{
     BoxShadow, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
@@ -245,6 +245,10 @@ fuzz_target!(|data: &[u8]| {
         };
         let mut scene = Scene::with_unit(unit);
         let mut s = SceneBuilder::new(&mut scene);
+        // Either blend space: an sRGB page with transparency is a group.
+        if b.u8() % 2 == 0 {
+            let _ = s.set_blend_space(BlendSpace::Srgb);
+        }
         // Handle 0 is mostly recorded as the face the writer was given, and
         // sometimes as another, which the writer must refuse as a mismatch
         // (2D-Engine D-97).
