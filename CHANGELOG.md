@@ -8,6 +8,15 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **Breaking:** Moved to 2D-Engine 0.4 (`otf-2d-engine-geom`, `-color`,
+  `-scene`; was 0.3) and `otf-pixels` 0.8 (was 0.7). **otf-pdf-write:**
+  `add_scene` takes the 0.4 `Scene`, whose byte format is version 6; no
+  scene here is stored as bytes, so no fixture needed re-recording. A build
+  linking `otf-pdf` and Pixels 0.8, such as ES-Runtime, now carries one
+  copy of `otf-pixels`. Every test passes unchanged, and the committed
+  example PDFs and README banner regenerate byte-identical.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

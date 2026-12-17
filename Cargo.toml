@@ -61,9 +61,9 @@ otf-fonts-bundled = "0.7.0"
 
 # Scenes, from the ecosystem's 2D engine (D35): creation writes what they
 # describe. The engine owns drawing; this project owns the PDF.
-otf-2d-engine-geom = "0.3.0"
-otf-2d-engine-color = "0.3.0"
-otf-2d-engine-scene = "0.3.0"
+otf-2d-engine-geom = "0.4.0"
+otf-2d-engine-color = "0.4.0"
+otf-2d-engine-scene = "0.4.0"
 
 # Crypto (RustCrypto). Same versions as es-runtime's workspace (D3): the
 # `cipher` 0.4 generation for block/stream ciphers and `digest` 0.11 for
@@ -87,7 +87,7 @@ rc4 = "0.1.0"
 otf-compress = { version = "0.3.0", default-features = false }
 
 # Images (from Phase 6), from crates.io (D14).
-otf-pixels = { version = "0.7.0", default-features = false }
+otf-pixels = { version = "0.8.0", default-features = false }
 
 [workspace.lints.rust]
 missing_docs = "deny"
