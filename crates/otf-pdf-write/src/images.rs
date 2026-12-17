@@ -65,6 +65,11 @@ impl ImageEntry {
         }
     }
 
+    /// Whether it is drawn with a soft mask for its alpha.
+    pub fn has_alpha(&self) -> bool {
+        matches!(self.data, ImageData::Samples { alpha: Some(_), .. })
+    }
+
     pub fn size(&self) -> (u32, u32) {
         match self.data {
             ImageData::Jpeg { width, height, .. } | ImageData::Samples { width, height, .. } => {

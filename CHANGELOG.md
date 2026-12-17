@@ -8,6 +8,48 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-17
+
+### Added
+- **otf-pdf-write:** Box shadows (2D-Engine D-99, D49), for Tailwind's
+  `shadow-*` and `inset-shadow-*`. Each shadow is written as Chrome prints
+  one: its density, rendered by `otf_2d_engine_raster::shadow_mask`, is a
+  `DeviceGray` image in a luminosity soft mask, and the shadow's colour is
+  filled under it, so RGB stays exact and CMYK and spot inks pass through.
+  An outer shadow is clipped to outside its box and an inset one to inside
+  it by the box's vector path, so the edge stays sharp. Equal masks share
+  one image. `PdfWriter::set_shadow_resolution` sets the mask's resolution
+  (150 dpi at the page's scale by default) and `set_max_mask_pixels` its
+  limit (2²⁴ by default); a mask over the limit is the new
+  `Error::ShadowTooLarge`, before anything of the page is written. A
+  resolution that is not finite and positive is `Error::InvalidResolution`.
+  Compared with 2D-Engine's CPU render in poppler: Tailwind's `shadow-sm` to
+  `shadow-2xl` and `inset-shadow-sm`, a zero-blur shadow, shadows past the
+  page's edge and in a translucent layer; text extraction is unchanged. The
+  writer fuzz target draws shadows.
+- **otf-pdf-write:** The blend space (2D-Engine D-100, D50). A page of a
+  scene that composites in sRGB (`SceneBuilder::set_blend_space(
+  BlendSpace::Srgb)`) and uses transparency is a transparency group
+  blending in `DeviceRGB` (`/Group << /S /Transparency /CS /DeviceRGB >>`),
+  and so is each translucent layer's form, so viewers mix translucency as
+  the scene says rather than in a space of their own: 60% white over black
+  renders 153, as the engine and Chrome draw it. Transparency is alpha
+  below 1, a soft mask, a translucent layer or an image with alpha; a page
+  without it is written byte for byte as before. Linear-light scenes, the
+  default, are written as before: their translucency still renders as
+  sRGB mixing in viewers (153 where the engine gives 203), the difference
+  2D-Engine's D-62 leaves to writers. The writer fuzz target sets either
+  space.
+
+### Changed
+- **Breaking:** Moved to 2D-Engine 0.4 (`otf-2d-engine-geom`, `-color`,
+  `-scene`; was 0.3) and `otf-pixels` 0.8 (was 0.7). **otf-pdf-write:**
+  `add_scene` takes the 0.4 `Scene`, whose byte format is version 6; no
+  scene here is stored as bytes, so no fixture needed re-recording. A build
+  linking `otf-pdf` and Pixels 0.8, such as ES-Runtime, now carries one
+  copy of `otf-pixels`. Every test passes unchanged, and the committed
+  example PDFs and README banner regenerate byte-identical.
+
 ## [0.4.0] - 2026-12-16
 
 ### Added

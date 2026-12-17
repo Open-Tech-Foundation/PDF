@@ -119,18 +119,38 @@ pub(crate) struct Form {
     pub content: usize,
     /// Bounding box in page space (scene units).
     pub bbox: [f64; 4],
+    /// Blended in sRGB: its group names `DeviceRGB` (D50).
+    pub srgb: bool,
 }
 
-/// A luminosity soft mask: a `DeviceGray` shading of a gradient's alpha,
-/// drawn in a transparency group over the page.
+/// A luminosity soft mask: a `DeviceGray` transparency group, drawn over
+/// the page, whose grey is the alpha.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Mask {
-    /// The shading, in the gradient's own space.
-    pub shading: Dict,
-    /// Gradient space → the space the mask is set in (scene units).
+    /// What the group draws.
+    pub source: MaskSource,
+    /// The source's space → the space the mask is set in (scene units).
     pub transform: [f64; 6],
     /// The group's bounding box, in scene units.
     pub bbox: [f64; 4],
+}
+
+/// What a soft mask's group draws.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum MaskSource {
+    /// A shading of a gradient's alpha, in the gradient's own space.
+    Shading(Dict),
+    /// A mask image (an index into [`Resources::mask_images`]) over the
+    /// unit square, its first row at the top: a box shadow's density (D49).
+    Image(u32),
+}
+
+/// A `DeviceGray` image a soft mask draws: 8-bit, rows top to bottom.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct MaskImage {
+    pub width: u32,
+    pub height: u32,
+    pub samples: Vec<u8>,
 }
 
 /// The shared resource dictionary under construction.
@@ -140,6 +160,7 @@ pub(crate) struct Resources {
     separations: Vec<(Separation, String)>,
     patterns: Vec<(Dict, String)>,
     masks: Vec<Mask>,
+    mask_images: Vec<MaskImage>,
     forms: Vec<Form>,
 }
 
@@ -193,13 +214,33 @@ impl Resources {
         &self.masks
     }
 
+    /// Registers a mask image and returns its index, for
+    /// [`MaskSource::Image`]; equal images share one, so equal shadows
+    /// drawn in many places embed their mask once.
+    pub fn mask_image(&mut self, image: MaskImage) -> u32 {
+        let index = self
+            .mask_images
+            .iter()
+            .position(|m| *m == image)
+            .unwrap_or_else(|| {
+                self.mask_images.push(image);
+                self.mask_images.len() - 1
+            });
+        u32::try_from(index).unwrap_or(u32::MAX)
+    }
+
+    pub fn mask_images(&self) -> &[MaskImage] {
+        &self.mask_images
+    }
+
     /// Registers a layer group and returns its `/XObject` name.
-    pub fn form(&mut self, content: usize, bbox: [f64; 4]) -> Name {
+    pub fn form(&mut self, content: usize, bbox: [f64; 4], srgb: bool) -> Name {
         let name = format!("X{}", self.forms.len());
         self.forms.push(Form {
             name: name.clone(),
             content,
             bbox,
+            srgb,
         });
         Name::from(name.as_str())
     }

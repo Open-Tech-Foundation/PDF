@@ -8,11 +8,12 @@
 use libfuzzer_sys::fuzz_target;
 use otf_pdf_doc::{Document, SaveOptions};
 use otf_pdf_syntax::OpenOptions;
-use otf_pdf_write::color::Color;
-use otf_pdf_write::geom::{Affine, Path, Point, Rect, Size, Vec2};
+use otf_pdf_write::color::{BlendSpace, Color};
+use otf_pdf_write::geom::{Affine, Path, Point, Rect, RectRadii, Size, Vec2};
 use otf_pdf_write::scene::{
-    ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, ImageRef, Paint,
-    Sampling, Scene, SceneBuilder, SceneUnit, SourceText, StrokeStyle,
+    BoxShadow, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, Paint, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
+    StrokeStyle,
 };
 use otf_pdf_write::{PageBoxes, PdfWriter, Target};
 
@@ -121,7 +122,7 @@ fn paint(s: &mut SceneBuilder<'_>, b: &mut Bytes) -> Paint {
 /// Draws one page's worth of operations into `s`.
 fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
     for _ in 0..b.u8() % 24 {
-        let _ = match b.u8() % 9 {
+        let _ = match b.u8() % 10 {
             0 | 1 => {
                 let rule = if b.u8() % 2 == 0 {
                     FillRule::NonZero
@@ -188,6 +189,22 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                     b.f32(),
                 )
             }
+            8 => {
+                // Any box, radii, offset, blur and spread, inset or not;
+                // invalid values are refused by the builder.
+                let shadow = BoxShadow {
+                    offset: Vec2::new(b.f64(), b.f64()),
+                    blur: b.f64(),
+                    spread: b.f64(),
+                    inset: b.u8() % 2 == 0,
+                    ..BoxShadow::new(
+                        Rect::new(b.f64(), b.f64(), b.f64(), b.f64()),
+                        RectRadii::new(b.f64(), b.f64(), b.f64(), b.f64()),
+                    )
+                };
+                let color = Color::from_srgb8(b.u8(), b.u8(), b.u8(), b.u8());
+                s.box_shadow(&shadow, transform(b), color.into())
+            }
             7 => s.push_tag(&ContentTag {
                 role: Some("Figure"),
                 id: None,
@@ -202,6 +219,10 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes(data);
     let mut w = PdfWriter::new();
+    // Shadow masks: a small limit, so masks stay cheap and the limit is
+    // reached, at any resolution, an invalid one refused.
+    w.set_max_mask_pixels(u64::from(b.u16()) * 4);
+    let _ = w.set_shadow_resolution(b.f64());
     let font = otf_fonts_core::Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).ok();
     let given = font
         .as_ref()
@@ -224,6 +245,10 @@ fuzz_target!(|data: &[u8]| {
         };
         let mut scene = Scene::with_unit(unit);
         let mut s = SceneBuilder::new(&mut scene);
+        // Either blend space: an sRGB page with transparency is a group.
+        if b.u8() % 2 == 0 {
+            let _ = s.set_blend_space(BlendSpace::Srgb);
+        }
         // Handle 0 is mostly recorded as the face the writer was given, and
         // sometimes as another, which the writer must refuse as a mismatch
         // (2D-Engine D-97).
