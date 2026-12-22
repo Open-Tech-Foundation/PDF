@@ -19,6 +19,7 @@ mod xmp;
 pub use catalog::{Duplex, LabelStyle, PageLabels, PageLayout, PageMode, ViewerPreferences};
 pub use document::{Attachment, Document, Info, OutlineItem, name_tree};
 pub use edit::{AttachmentOptions, import};
+pub use lang::is_well_formed as is_language_tag;
 pub use pages::{Page, Rect};
 pub use sanitize::{SanitizeOptions, SanitizeReport};
 pub use save::{Encryption, SaveMode, SaveOptions};

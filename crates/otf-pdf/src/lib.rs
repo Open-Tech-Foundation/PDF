@@ -51,7 +51,8 @@ pub mod content {
 pub mod write {
     pub use otf_pdf_write::{
         Bookmark, Duplex, Error, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode,
-        PdfWriter, Result, Target, ViewerPreferences, color, geom, pixels, scene,
+        PdfWriter, Result, TableScope, TagAttributes, Target, ViewerPreferences, color, geom,
+        pixels, scene,
     };
 }
 pub use otf_pdf_syntax::crypt::{Authentication, CryptMethod, SecurityHandler};

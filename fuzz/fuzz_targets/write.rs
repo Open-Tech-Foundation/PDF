@@ -1,6 +1,6 @@
 //! Build PDFs from scenes driven by arbitrary bytes: shapes, strokes with
-//! dashes, gradients, layers with clips, tags, glyph runs with source text,
-//! encoded images, links and page boxes, with extreme numbers mixed in. The
+//! dashes, gradients, layers with clips, tags (the structure tree), glyph runs
+//! with source text, encoded images, links and page boxes, with extreme numbers mixed in. The
 //! property is that nothing panics, and that any document `finish` returns
 //! saves and reopens with every page it was given.
 #![no_main]
@@ -16,7 +16,8 @@ use otf_pdf_write::scene::{
     StrokeStyle,
 };
 use otf_pdf_write::{
-    Bookmark, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfWriter, Target,
+    Bookmark, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfWriter, TableScope,
+    TagAttributes, Target,
 };
 
 /// Reads the input front to back; past its end, zeros.
@@ -246,12 +247,21 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                 let color = Color::from_srgb8(b.u8(), b.u8(), b.u8(), b.u8());
                 s.box_shadow(&shadow, transform(b), color.into())
             }
-            7 => s.push_tag(&ContentTag {
-                role: Some("Figure"),
-                id: None,
-                alt: Some("x"),
-                lang: None,
-            }),
+            7 => {
+                // Mostly roles that exist, IDs that meet across pages.
+                let roles = [
+                    "P", "Document", "Artifact", "Link", "Table", "TR", "TH", "Figure", "H1", "H3",
+                    "Sect", "Nonsense",
+                ];
+                let role = roles[usize::from(b.u8()) % roles.len()];
+                let id = name(b);
+                s.push_tag(&ContentTag {
+                    role: (b.u8() % 8 != 0).then_some(role),
+                    id: (b.u8() % 2 == 0).then_some(id.as_str()),
+                    alt: (b.u8() % 4 == 0).then_some("x"),
+                    lang: (b.u8() % 4 == 0).then_some("ta"),
+                })
+            }
             _ => s.pop_tag(),
         };
     }
@@ -318,7 +328,12 @@ fuzz_target!(|data: &[u8]| {
             1 => Target::page(usize::from(b.u8() % 4)),
             _ => Target::page_at(usize::from(b.u8() % 4), Point::new(b.f64(), b.f64())),
         };
-        let _ = w.add_link(usize::from(b.u8() % 4), area, target);
+        let page = usize::from(b.u8() % 4);
+        let _ = if b.u8() % 2 == 0 {
+            w.add_link(page, area, target)
+        } else {
+            w.add_tagged_link(page, area, target, name(&mut b))
+        };
     }
     if b.u8() % 2 == 0 {
         let boxes = PageBoxes::for_print(Rect::new(b.f64(), b.f64(), b.f64(), b.f64()), b.f64())
@@ -328,6 +343,17 @@ fuzz_target!(|data: &[u8]| {
 
     if b.u8() % 2 == 0 {
         catalog(&mut w, &mut b);
+    }
+
+    if b.u8() % 4 == 0 {
+        let scopes = [TableScope::Row, TableScope::Column, TableScope::Both];
+        let mut attributes = TagAttributes::new().actual_text(name(&mut b));
+        if b.u8() % 2 == 0 {
+            attributes = attributes
+                .scope(scopes[usize::from(b.u8() % 3)])
+                .col_span(u32::from(b.u8()));
+        }
+        w.set_tag_attributes(name(&mut b), attributes);
     }
 
     if let Ok(doc) = w.finish() {
@@ -341,5 +367,13 @@ fuzz_target!(|data: &[u8]| {
             pages
         );
         reopened.named_destinations().expect("and destinations");
+        // A tagged document is one tree, and writing it back changes nothing.
+        let tree = reopened.structure().expect("and structure");
+        assert_eq!(reopened.is_tagged(), tree.len() == 1);
+        let mut again = reopened;
+        if !tree.is_empty() {
+            again.set_structure(&tree).expect("which writes back");
+            assert_eq!(again.structure().expect("and reads again"), tree);
+        }
     }
 });

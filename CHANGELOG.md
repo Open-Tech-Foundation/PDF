@@ -9,6 +9,20 @@ versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **otf-pdf-write:** Tagged PDF from the scenes' content tags (2D-Engine
+  D-65, D53). A document whose scenes have tags with roles gets a structure
+  tree, `/MarkInfo` and marked content with MCIDs, in forms too; everything
+  in no element is marked as an artifact. A tag whose ID was used before,
+  on any page, continues that element. Alternate text and language come
+  from the tag; `PdfWriter::set_tag_attributes` adds what a tag cannot
+  carry: `/ActualText`, a title, a header cell's scope, and spans.
+  `add_tagged_link` puts a link in its `Link` element, with an object
+  reference and a description, and tab order follows the structure. A role
+  that is not a standard structure type, or an ID reused for another type,
+  is `Error::InvalidTag`, naming the element, before anything of the page
+  is written; an ID no scene used is `Error::UnknownTag`. Read back through
+  otf-pdf, poppler (`pdfinfo -struct-text`) and qpdf; the writer fuzz target
+  builds, reads and rewrites trees.
 - **otf-pdf-doc:** The structure tree of tagged documents (D52).
   `Document::structure` reads it as a tree of `StructureElement`: role,
   name, title, alternate and actual text, language, table scope and spans,
@@ -30,6 +44,13 @@ versioning: [SemVer](https://semver.org/).
   twice (`Error::InvalidDestination`), and labels, preferences or an open
   action PDF does not allow (`Error::InvalidCatalog`). Checked with
   poppler and qpdf; the writer fuzz target sets them.
+
+### Changed
+- **otf-pdf-write:** Content tags are no longer written as nested marked
+  content with `/Alt` and `/Lang` on the page: those are on the structure
+  tree's elements now. A tag with only an ID writes nothing, where it wrote
+  an empty `/Span`. Roles that are not PDF 1.7 structure types, written as
+  they were before, are refused.
 
 ## [0.5.0] - 2026-12-17
 

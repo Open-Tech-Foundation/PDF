@@ -50,8 +50,9 @@ mod links;
 mod page;
 mod resources;
 mod shadow;
+mod tags;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
 use otf_2d_engine_geom::{Point, Rect, Size};
@@ -72,7 +73,11 @@ use crate::links::{Destination, Link, PageSpace, Places};
 use crate::resources::{MaskSource, Resources};
 use crate::shadow::ShadowOptions;
 pub use crate::shadow::{DEFAULT_MAX_MASK_PIXELS, DEFAULT_SHADOW_RESOLUTION};
+pub use crate::tags::TagAttributes;
+use crate::tags::{Marks, Tags};
 
+/// Which cells a table header heads, for [`TagAttributes`].
+pub use otf_pdf_doc::TableScope;
 /// How the document is numbered and opened, for [`PdfWriter`]'s catalog
 /// setters.
 pub use otf_pdf_doc::{Duplex, LabelStyle, PageLabels, PageLayout, PageMode, ViewerPreferences};
@@ -150,6 +155,17 @@ pub enum Error {
     },
     /// A shadow resolution that is not finite and positive.
     InvalidResolution,
+    /// A content tag, or attributes given for one, that tagged PDF does not
+    /// allow. Nothing of a scene with one is written.
+    InvalidTag {
+        /// The element, as `TH "price" on page 2`, pages counted from 1.
+        element: String,
+        /// What is wrong with it.
+        why: &'static str,
+    },
+    /// A link or attributes name a content tag ID no scene has given an
+    /// element.
+    UnknownTag(String),
     /// The scene uses something this version cannot write yet.
     Unsupported(&'static str),
 }
@@ -195,6 +211,8 @@ impl fmt::Display for Error {
             Error::InvalidResolution => {
                 write!(f, "the shadow resolution must be positive and finite")
             }
+            Error::InvalidTag { element, why } => write!(f, "{element} {why}"),
+            Error::UnknownTag(id) => write!(f, "no element has the tag ID {id:?}"),
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
     }
@@ -258,6 +276,9 @@ struct PageRecord {
     boxes: PageBoxes,
     /// A transparency group blending in sRGB (D50).
     srgb_group: bool,
+    /// Whether its content is marked. A page that is not, in a tagged
+    /// document, is an artifact whole.
+    marked: bool,
 }
 
 /// Writes scenes as the pages of a new PDF.
@@ -283,6 +304,7 @@ pub struct PdfWriter {
     pages: Vec<PageRecord>,
     resources: Resources,
     shadows: ShadowOptions,
+    tags: Tags,
 }
 
 impl PdfWriter {
@@ -357,13 +379,62 @@ impl PdfWriter {
     /// `target`. The area is in that page's scene units, as its scene was
     /// drawn: origin at the top-left, y down. The link has no border; the
     /// page draws what it looks like.
+    ///
+    /// In a tagged document, use [`add_tagged_link`](Self::add_tagged_link):
+    /// a link added here gets a `Link` element of its own, after everything
+    /// else and without a description.
     pub fn add_link(&mut self, page: usize, area: Rect, target: Target) -> Result<()> {
+        self.push_link(page, area, target, None)
+    }
+
+    /// As [`add_link`](Self::add_link), for a tagged document: the link
+    /// belongs to the `Link` element whose content tag has the ID `tag`, so
+    /// a screen reader follows it where its text is read. A link broken over
+    /// lines is several calls with one ID. The link is described
+    /// (`/Contents`) by the element's alternate text, or by the text in it.
+    ///
+    /// The tag may be on a page not added yet; when the document is
+    /// finished, an ID no scene has used is [`Error::UnknownTag`], and one
+    /// of an element that is not a `Link` is [`Error::InvalidTag`].
+    pub fn add_tagged_link(
+        &mut self,
+        page: usize,
+        area: Rect,
+        target: Target,
+        tag: impl Into<String>,
+    ) -> Result<()> {
+        self.push_link(page, area, target, Some(tag.into()))
+    }
+
+    fn push_link(
+        &mut self,
+        page: usize,
+        area: Rect,
+        target: Target,
+        tag: Option<String>,
+    ) -> Result<()> {
         if page >= self.pages.len() {
             return Err(Error::InvalidPage(page));
         }
         links::check_area(area)?;
-        self.links.push(Link { page, area, target });
+        self.links.push(Link {
+            page,
+            area,
+            target,
+            tag,
+        });
         Ok(())
+    }
+
+    /// Says more of the element whose content tag has the ID `tag` than the
+    /// tag itself can: a header cell's scope, a cell's spans, the text it
+    /// stands for, a title. Replaces any set before for that ID.
+    ///
+    /// Checked when the document is finished: an ID no scene has used is
+    /// [`Error::UnknownTag`], and an attribute the element cannot have (a
+    /// scope on anything but a `TH`) is [`Error::InvalidTag`].
+    pub fn set_tag_attributes(&mut self, tag: impl Into<String>, attributes: TagAttributes) {
+        self.tags.set_attributes(tag.into(), attributes);
     }
 
     /// Sets the crop, bleed, trim and art boxes of page `page` (0-based,
@@ -485,6 +556,13 @@ impl PdfWriter {
     /// Writes `scene` as a new page of `extent` (width and height, in the
     /// scene's unit). The scene's origin is the page's top-left corner and
     /// its y axis points down, as in 2D-Engine.
+    ///
+    /// Content tags with a role make the document a tagged one (D53): each
+    /// is an element of its structure tree, in the order drawn, under one
+    /// `Document`. Roles are PDF 1.7's standard structure types, or
+    /// `Artifact`; another is [`Error::InvalidTag`]. A tag whose ID an
+    /// earlier one had, on this page or another, continues that element.
+    /// Whatever is in no element is marked as an artifact.
     pub fn add_scene(&mut self, scene: &Scene, extent: Size) -> Result<()> {
         let mut resolver = Resolver::new();
         let target = Rect::new(0.0, 0.0, extent.width, extent.height);
@@ -509,20 +587,27 @@ impl PdfWriter {
         }
         self.fonts.check(resolved.scene())?;
         shadow::check(resolved, scale, &self.shadows)?;
+        let page = self.pages.len();
+        self.tags.check(resolved, page)?;
+        let marked = tags::is_tagged(resolved);
         let mut writer = page::PageWriter::new(
             &mut self.fonts,
             &mut self.images,
             &mut self.streams,
             &mut self.resources,
             self.shadows,
+            Marks::new(marked),
         );
         let (content, srgb_group) = writer.write(resolved, scale, width, height)?;
+        let marks = writer.into_marks();
+        self.tags.merge(page, marks);
         self.pages.push(PageRecord {
             content,
             size: (width * scale, height * scale),
             space: PageSpace { scale, height },
             boxes: PageBoxes::default(),
             srgb_group,
+            marked,
         });
         Ok(())
     }
@@ -530,6 +615,14 @@ impl PdfWriter {
     /// Embeds the fonts and returns the document, ready to save. Its
     /// metadata, outlines and the like are set on the [`Document`].
     pub fn finish(mut self) -> Result<Document> {
+        let tagged = self.pages.iter().any(|p| p.marked);
+        self.tags.apply_attributes()?;
+        for (index, link) in self.links.iter().enumerate() {
+            if tagged || link.tag.is_some() {
+                self.tags.add_link(index, link.page, link.tag.as_deref())?;
+            }
+        }
+
         let mut doc = Document::new()?;
         let store = doc.store_mut();
 
@@ -554,6 +647,13 @@ impl PdfWriter {
             .iter()
             .map(|_| store.allocate())
             .collect::<std::result::Result<_, _>>()?;
+        let form_of: HashMap<usize, ObjId> = self
+            .resources
+            .forms()
+            .iter()
+            .map(|f| f.content)
+            .zip(form_ids.iter().copied())
+            .collect();
         let mut xobjects = Dict::new();
         for (form, id) in self.resources.forms().iter().zip(&form_ids) {
             let content = self
@@ -652,7 +752,11 @@ impl PdfWriter {
                 .streams
                 .get(page.content)
                 .ok_or(Error::Unsupported("a page without content"))?;
-            let raw = write_content(&content.ops)?;
+            let mut raw = write_content(&content.ops)?;
+            if tagged && !page.marked {
+                raw.splice(0..0, *b"/Artifact BMC\n");
+                raw.extend_from_slice(b"\nEMC\n");
+            }
             let contents = store.add(Object::Stream(Stream {
                 dict: Dict::new(),
                 raw: raw.into(),
@@ -665,6 +769,10 @@ impl PdfWriter {
             }
             dict.insert("Resources", resources_id);
             dict.insert("Contents", contents);
+            if tagged {
+                // Tab through links in the order they are read.
+                dict.insert("Tabs", Name::from("S"));
+            }
             pages.push(dict);
         }
         let ids = doc.add_pages(pages)?;
@@ -677,6 +785,7 @@ impl PdfWriter {
             names: &self.destinations,
         };
         let mut annots: Vec<Vec<Object>> = vec![Vec::new(); ids.len()];
+        let mut link_objects = Vec::with_capacity(self.links.len());
         for link in &self.links {
             let (Some(&page), Some(space), Some(list)) = (
                 ids.get(link.page),
@@ -686,8 +795,15 @@ impl PdfWriter {
                 return Err(Error::InvalidPage(link.page));
             };
             let target = links::resolve(&link.target, &places)?;
-            let annot = links::annotation(page, space.rect(link.area), target);
-            list.push(Object::Ref(doc.store_mut().add(Object::Dict(annot))?));
+            let mut annot = links::annotation(page, space.rect(link.area), target);
+            let element = link.tag.as_deref().and_then(|id| self.tags.element(id));
+            let contents = element.map(|e| self.tags.description(e));
+            if let Some(contents) = contents.filter(|c| !c.is_empty()) {
+                annot.insert("Contents", resources::text_string(&contents));
+            }
+            let id = doc.store_mut().add(Object::Dict(annot))?;
+            link_objects.push((link.page, id));
+            list.push(Object::Ref(id));
         }
         for (id, list) in ids.iter().zip(annots) {
             if list.is_empty() {
@@ -698,6 +814,10 @@ impl PdfWriter {
             };
             dict.insert("Annots", list);
             doc.store_mut().set(*id, Object::Dict(dict));
+        }
+        if tagged {
+            let tree = self.tags.tree(&ids, &form_of, &link_objects);
+            doc.set_structure(&[tree])?;
         }
         if !self.bookmarks.is_empty() {
             let items = links::outline(&self.bookmarks, &places)?;

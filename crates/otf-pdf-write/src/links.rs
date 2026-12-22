@@ -95,6 +95,8 @@ pub(crate) struct Link {
     pub page: usize,
     pub area: Rect,
     pub target: Target,
+    /// The ID of the `Link` element it is in, if it was given one.
+    pub tag: Option<String>,
 }
 
 /// How a page's scene units map to its PDF space.

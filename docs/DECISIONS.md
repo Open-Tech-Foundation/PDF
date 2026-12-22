@@ -315,3 +315,15 @@ Tagged PDF (Phase 7) needs the logical structure read, edited and written. `Docu
 - **Limits:** nesting by `max_depth`, count by `max_objects`, and an `/MCID` over 2²⁰ is refused when writing, as the parent tree's arrays are as long as the highest one.
 - Page edits do not touch the tree: elements of a deleted page stay until the caller edits them out.
 - Checked on the external corpus (`corpus/baseline/structure.txt`): all 3,842 files read, and each tree is the same after being written back, but for one test file whose fault is a repeated ID.
+
+## D53: Tagged PDF from content tags
+Amends D37's tags. A scene's content tags (2D-Engine D-65) become the document's structure tree. A document is tagged when any of its scenes has a tag with a role (or with alternate text or a language, which makes a `Span`); one without is written byte for byte as before.
+- **One root.** Every element is under one `Document`, in the order drawn, pages in order. A `Document` tag at the top of a page is that root, not another.
+- **IDs join.** A tag whose ID an earlier one had continues that element, on the same page or a later one: a paragraph over a page break is one `P`, a table one `Table`. The ID is written as the element's `/ID`. The same ID with another role is a mistake and refused. An ID with no role is SVG's and transparent.
+- **Marked content is flat.** Each sequence belongs to the innermost element and ends at the next tag or layer boundary. Sequences are never nested, since an artifact inside content, or content inside an artifact, is forbidden. A translucent layer's form marks its own content (`/Stm` references), and its `Do` is in no sequence, as a form in one could not have content of other elements.
+- **Artifacts.** What is in no element is `/Artifact`: a page's background, an `Artifact` tag's content, all of an untagged page in a tagged document. So are shapes drawn directly in a grouping element (a table's rules, a section's background). Text or an image there is content, kept with that element.
+- **Roles** are PDF 1.7's standard types; others would need a role map to mean anything to a reader, so they are refused.
+- **What a tag cannot carry** is PDF's own and stays here rather than in the scene: `set_tag_attributes(id, …)` gives `/ActualText`, a title, scope and spans, by ID.
+- **Links** are annotations the scene does not know, so `add_tagged_link` names their `Link` tag. The description (`/Contents`) is the element's text. A link tied to none gets a `Link` element at the end of the document: reachable, but without a description.
+- **Refused scenes** change nothing: tags are checked before writing, and merged into the document once the page is written. Elements nest at most 200 deep, as readers (ours at 256) stop following beyond that.
+- Checked by reading back, `pdfinfo` (`Tagged: yes`, and `-struct-text` for the tree), `qpdf --check`, and that every painting operator is in exactly one sequence.

@@ -14,6 +14,10 @@ pub(crate) struct Content {
     /// `TJ` operations whose strings hold original glyph IDs of a face, two
     /// bytes each, to renumber once the face is subset.
     glyph_ops: Vec<(usize, usize)>,
+    /// The number of this stream on its page, and of its next marked
+    /// content (D53).
+    pub stream: usize,
+    pub next_mcid: u32,
 }
 
 /// A real number operand.
@@ -22,6 +26,14 @@ pub(crate) fn num(v: f64) -> Object {
 }
 
 impl Content {
+    /// An empty stream, number `stream` of its page.
+    pub fn numbered(stream: usize) -> Content {
+        Content {
+            stream,
+            ..Content::default()
+        }
+    }
+
     /// Appends `operator` with `operands`.
     pub fn op(&mut self, operator: &[u8], operands: Vec<Object>) {
         self.ops.push(Operation {

@@ -151,7 +151,7 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Images (`add_image`, `add_encoded_image`), drawn or as a fill paint | Image XObjects: JPEG as it is, others Flate with a soft mask for alpha |
 | Box shadows (`SceneBuilder::box_shadow`), outer and inset | The shadow's density as a 150 dpi `DeviceGray` image in a luminosity soft mask, its colour filled under it, clipped by the box's vector path (`set_shadow_resolution`, `set_max_mask_pixels`) |
 | Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
-| Content tags (role, alt, lang) | Marked content (`BDC`/`EMC`) |
+| Content tags (role, id, alt, lang) | Structure elements and marked content; everything else an artifact |
 
 A variable font is drawn at each glyph run's variations (the font's axes in
 `fvar` order, user-space: `wght` 700), each position embedded as a static

@@ -76,7 +76,7 @@ Also watched, not in the table:
 | Images | ✅ JPEG passthrough incl. CMYK, PNG with alpha | ⚠️ `embed_image` | — | ✅ | ✅ many formats | ✅ |
 | Links, bookmarks, page labels | ✅ links, bookmarks; ⚠️ page labels after `finish` | ⚠️ by hand | — | ✅ | ✅ | ✅ |
 | Print boxes (trim, bleed) | ✅ checked nesting | ⚠️ by hand | — | ❔ | ❔ | ❔ |
-| Tagged PDF | ❌ tags are marked content only; structure tree is Phase 7 | ❌ | — | ✅ rich tag tree | ❌ says so | ✅ |
+| Tagged PDF | ✅ structure tree from scene tags; read and edit | ❌ | — | ✅ rich tag tree | ❌ says so | ✅ |
 | PDF/A output | ❌ Phase 7 | ❌ | — | ✅ A-1 to A-4, checked at `finish` | ⚠️ A-1b, A-2b and X-1a identification and preflight | ✅ conversion |
 | PDF/UA output | ❌ Phase 7 | ❌ | — | ✅ UA-1 | ❌ | ⚠️ validation |
 | HTML or layout engine | — a separate project (planned) | ❌ | — | ❌ | ⚠️ basic HTML/CSS | ⚠️ HTML/CSS |

@@ -17,6 +17,7 @@ use crate::gradient::{self, Alpha, GradientInk, Placement};
 use crate::images::ImageEntry;
 use crate::resources::{GraphicsState, Mask, MaskImage, MaskSource, Resources, text_string};
 use crate::shadow::ShadowOptions;
+use crate::tags::{Drawing, Marks};
 use crate::{Error, Result};
 
 /// Writes pages into the writer's shared state.
@@ -42,6 +43,8 @@ pub(crate) struct PageWriter<'w> {
     /// page stream. A pattern maps to its parent stream's space: the
     /// page's default space, or the form's, which is scene units.
     in_form: bool,
+    /// The page's marked content, for the structure tree (D53).
+    marks: Marks,
 }
 
 /// What a draw's paint needs from the graphics state.
@@ -86,6 +89,7 @@ impl<'w> PageWriter<'w> {
         streams: &'w mut Vec<Content>,
         resources: &'w mut Resources,
         shadows: ShadowOptions,
+        marks: Marks,
     ) -> Self {
         Self {
             fonts,
@@ -99,7 +103,13 @@ impl<'w> PageWriter<'w> {
             page_base: Affine::IDENTITY,
             page: Rect::new(0.0, 0.0, 0.0, 0.0),
             in_form: false,
+            marks,
         }
+    }
+
+    /// What the page did to the structure.
+    pub fn into_marks(self) -> Marks {
+        self.marks
     }
 
     /// Writes `resolved` as a page `width` × `height` units at `scale`
@@ -116,7 +126,7 @@ impl<'w> PageWriter<'w> {
         self.srgb = resolved.blend_space() == BlendSpace::Srgb;
         self.transparent = false;
         let mut stack: Vec<(Content, Layer)> = Vec::new();
-        let mut current = Content::default();
+        let mut current = self.stream();
         // Scene units, y down, origin top-left → PDF points, y up.
         let base = [scale, 0.0, 0.0, -scale, 0.0, height * scale];
         current.nums(b"cm", &base);
@@ -126,6 +136,23 @@ impl<'w> PageWriter<'w> {
         self.in_form = false;
 
         for item in resolved.items() {
+            match &item {
+                DrawItem::Fill {
+                    paint: Paint::Image { .. },
+                    ..
+                }
+                | DrawItem::Glyphs { .. }
+                | DrawItem::Image { .. } => self.marks.mark(&mut current, Drawing::TextOrImage),
+                DrawItem::Fill { .. } | DrawItem::Stroke { .. } | DrawItem::Shadow { .. } => {
+                    self.marks.mark(&mut current, Drawing::Shape);
+                }
+                // A sequence ends where a layer starts or ends, so it
+                // neither crosses a `q` nor encloses a form with its own.
+                DrawItem::BeginLayer { .. } | DrawItem::EndLayer { .. } => {
+                    self.marks.close(&mut current);
+                }
+                _ => {}
+            }
             match item {
                 DrawItem::Fill {
                     rule,
@@ -247,7 +274,8 @@ impl<'w> PageWriter<'w> {
                                 ClipOwned::Path(p)
                             }
                         });
-                        let parent = std::mem::take(&mut current);
+                        let form = self.stream();
+                        let parent = std::mem::replace(&mut current, form);
                         stack.push((
                             parent,
                             Layer::Group {
@@ -273,8 +301,7 @@ impl<'w> PageWriter<'w> {
                         self.in_form = stack
                             .iter()
                             .any(|(_, layer)| matches!(layer, Layer::Group { .. }));
-                        let index = self.streams.len();
-                        self.streams.push(group);
+                        let index = self.push_stream(group);
                         let bbox = [bounds.x0, bounds.y0, bounds.x1, bounds.y1];
                         let name = self.resources.form(index, bbox, self.srgb);
                         self.transparent = true;
@@ -300,32 +327,36 @@ impl<'w> PageWriter<'w> {
                     None => return Err(Error::Unsupported("a layer ended that was not open")),
                 },
                 DrawItem::BeginTag {
-                    role, alt, lang, ..
-                } => {
-                    let tag = Name::from(role.unwrap_or("Span"));
-                    let mut props = Dict::new();
-                    if let Some(alt) = alt {
-                        props.insert("Alt", text_string(alt));
-                    }
-                    if let Some(lang) = lang {
-                        props.insert("Lang", text_string(lang));
-                    }
-                    if props.is_empty() {
-                        current.op(b"BMC", vec![Object::Name(tag)]);
-                    } else {
-                        current.op(b"BDC", vec![Object::Name(tag), Object::Dict(props)]);
-                    }
-                }
-                DrawItem::EndTag => current.op(b"EMC", Vec::new()),
+                    role,
+                    id,
+                    alt,
+                    lang,
+                } => self.marks.begin(&mut current, role, id, alt, lang),
+                DrawItem::EndTag => self.marks.end(&mut current),
                 _ => return Err(Error::Unsupported("a draw item this version does not know")),
             }
         }
         if !stack.is_empty() {
             return Err(Error::Unsupported("a layer that was never closed"));
         }
-        let index = self.streams.len();
-        self.streams.push(current);
+        self.marks.close(&mut current);
+        let index = self.push_stream(current);
         Ok((index, self.srgb && self.transparent))
+    }
+
+    /// A new content stream of this page.
+    fn stream(&mut self) -> Content {
+        Content::numbered(self.marks.stream())
+    }
+
+    /// Adds a finished stream of this page, and returns its index.
+    fn push_stream(&mut self, content: Content) -> usize {
+        let index = self.streams.len();
+        if let Some(slot) = self.marks.streams.get_mut(content.stream) {
+            *slot = index;
+        }
+        self.streams.push(content);
+        index
     }
 
     /// Sets the fill (or stroke) colour for `paint`, a draw under
@@ -561,6 +592,9 @@ impl<'w> PageWriter<'w> {
             .iter()
             .map(|g| u16::try_from(g.id).map_err(|_| Error::Unsupported("glyph IDs above 65535")))
             .collect::<Result<_>>()?;
+        if let Some(source) = run.text() {
+            self.marks.text(source.text);
+        }
         let options = run.options();
         let size = f64::from(run.size());
 
