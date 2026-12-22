@@ -77,7 +77,7 @@ Also watched, not in the table:
 | Links, bookmarks, page labels | ✅ links, bookmarks; ⚠️ page labels after `finish` | ⚠️ by hand | — | ✅ | ✅ | ✅ |
 | Print boxes (trim, bleed) | ✅ checked nesting | ⚠️ by hand | — | ❔ | ❔ | ❔ |
 | Tagged PDF | ✅ structure tree from scene tags; read and edit | ❌ | — | ✅ rich tag tree | ❌ says so | ✅ |
-| PDF/A output | ❌ Phase 7 | ❌ | — | ✅ A-1 to A-4, checked at `finish` | ⚠️ A-1b, A-2b and X-1a identification and preflight | ✅ conversion |
+| PDF/A output | ✅ A-2 and A-3, levels b, u and a, checked at `finish`, at `save` and with veraPDF | ❌ | — | ✅ A-1 to A-4, checked at `finish` | ⚠️ A-1b, A-2b and X-1a identification and preflight | ✅ conversion |
 | PDF/UA output | ✅ UA-1, checked at `finish` and with veraPDF | ❌ | — | ✅ UA-1 | ❌ | ⚠️ validation |
 | HTML or layout engine | — a separate project (planned) | ❌ | — | ❌ | ⚠️ basic HTML/CSS | ⚠️ HTML/CSS |
 | No I/O or clock (embeddable) | ✅ | ⚠️ date features read the clock | ✅ | ✅ | ❔ | ❔ |
@@ -112,7 +112,7 @@ Also watched, not in the table:
 
 | Gap | Who has it | Our plan |
 |---|---|---|
-| PDF/A output (and Factur-X e-invoices on it) | krilla, pdf_oxide, printpdf (partly); pdfluent (commercial) | Phase 7 |
+| Factur-X e-invoices | ❔ not surveyed on its own | Phase 7, on PDF/A-3 |
 | Form filling and flattening | pdf_oxide, pdfium-render | Phase 4 |
 | Signing and verification | pdf_oxide, pdfluent (commercial); oxidize-pdf verifies | Phase 5 |
 | Rendering | hayro (strongest in pure Rust), pdf_oxide, pdfium-render | Phase 8. Needs otf-fonts to load bare CFF and Type 1. |

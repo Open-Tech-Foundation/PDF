@@ -7,9 +7,9 @@
 
 use std::fmt;
 
-use otf_pdf_doc::{Info, ViewerPreferences};
+use otf_pdf_doc::{Info, ViewerPreferences, Violation};
 
-use crate::tags::{Element, Kid, Tags, is_grouping};
+use crate::tags::{Element, Kid, Note, Tags, is_grouping};
 
 /// An accessibility standard a document can be written to, for
 /// [`PdfWriter::set_ua_profile`](crate::PdfWriter::set_ua_profile).
@@ -38,24 +38,6 @@ impl UaProfile {
 impl fmt::Display for UaProfile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "PDF/UA-{}", self.part())
-    }
-}
-
-/// One way a document falls short of a [`UaProfile`].
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Violation {
-    /// The clause of the standard, such as `7.3`.
-    pub clause: &'static str,
-    /// What it is about: an element, as `Figure "logo" on page 2` with pages
-    /// counted from 1, or `the document`.
-    pub element: String,
-    /// What is wrong with it.
-    pub problem: String,
-}
-
-impl fmt::Display for Violation {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{} {} ({})", self.element, self.problem, self.clause)
     }
 }
 
@@ -190,8 +172,8 @@ pub(crate) struct Audit<'a> {
     pub info: Option<&'a Info>,
     pub lang: Option<&'a str>,
     pub viewer: &'a ViewerPreferences,
-    /// Glyphs without text: where, and what is wrong.
-    pub glyphs: &'a [(String, &'static str)],
+    /// What was noted while drawing, and where.
+    pub notes: &'a [(String, Note)],
 }
 
 /// Everything in `audit` that breaks a rule of `profile`, by rule and then
@@ -250,12 +232,7 @@ impl<'a> Audit<'a> {
         let mut document = |problem: &str| out.push(("the document".into(), problem.into()));
         match check {
             Check::Tagged => {
-                let content = |e: &Element| {
-                    e.kids
-                        .iter()
-                        .any(|k| matches!(k, Kid::Content { .. } | Kid::Link(_)))
-                };
-                if !order.iter().any(|(_, e, _)| content(e)) {
+                if !self.tags.has_content() {
                     document("has no tagged content");
                 }
             }
@@ -360,8 +337,12 @@ impl<'a> Audit<'a> {
                 }
             }
             Check::GlyphText => {
-                for (element, problem) in self.glyphs {
-                    out.push((element.clone(), (*problem).into()));
+                for (element, note) in self.notes {
+                    if let Note::NoText(problem) = note {
+                        out.push((element.clone(), (*problem).into()));
+                    } else if *note == Note::Notdef {
+                        out.push((element.clone(), note.problem().into()));
+                    }
                 }
             }
         }
@@ -502,18 +483,5 @@ mod tests {
         for rule in UaProfile::Ua1.rules() {
             assert!(rule.clause.starts_with("7."), "{}", rule.clause);
         }
-    }
-
-    #[test]
-    fn violations_read_as_sentences() {
-        let v = Violation {
-            clause: "7.3",
-            element: "Figure on page 1".into(),
-            problem: "has no alternate text".into(),
-        };
-        assert_eq!(
-            v.to_string(),
-            "Figure on page 1 has no alternate text (7.3)"
-        );
     }
 }

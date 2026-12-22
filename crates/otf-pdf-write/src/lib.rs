@@ -33,7 +33,8 @@
 //! [`PdfWriter::set_bookmarks`] (D41); page boxes for print with
 //! [`PdfWriter::set_page_boxes`] (D46). Page labels, named destinations and
 //! how the document opens are set on the writer too (D51). Content tags make
-//! a tagged PDF (D53), to PDF/UA-1 with [`PdfWriter::set_ua_profile`] (D54). Box shadows are images of their
+//! a tagged PDF (D53), to PDF/UA-1 with [`PdfWriter::set_ua_profile`] (D54); [`PdfWriter::set_pdfa_profile`]
+//! writes PDF/A (D55). Box shadows are images of their
 //! density used as soft masks, at [`PdfWriter::set_shadow_resolution`]
 //! (D49). Variable fonts are drawn at each
 //! run's position and CFF2 fonts embedded as CFF (D42). Document info
@@ -46,6 +47,7 @@ mod boxes;
 mod content;
 mod fonts;
 mod gradient;
+mod icc;
 mod images;
 mod links;
 mod page;
@@ -76,8 +78,8 @@ use crate::resources::{MaskSource, Resources};
 use crate::shadow::ShadowOptions;
 pub use crate::shadow::{DEFAULT_MAX_MASK_PIXELS, DEFAULT_SHADOW_RESOLUTION};
 pub use crate::tags::TagAttributes;
-use crate::tags::{Marks, Tags};
-pub use crate::ua::{UaProfile, Violation};
+use crate::tags::{Marks, Note, Tags, Wants};
+pub use crate::ua::UaProfile;
 
 /// The document's title, author and the like, for [`PdfWriter::set_info`].
 pub use otf_pdf_doc::Info;
@@ -86,6 +88,9 @@ pub use otf_pdf_doc::TableScope;
 /// How the document is numbered and opened, for [`PdfWriter`]'s catalog
 /// setters.
 pub use otf_pdf_doc::{Duplex, LabelStyle, PageLabels, PageLayout, PageMode, ViewerPreferences};
+/// The PDF/A profiles, for [`PdfWriter::set_pdfa_profile`], and how a
+/// document falls short of one, or of a [`UaProfile`].
+pub use otf_pdf_doc::{PdfA, Violation};
 
 /// The 2D-Engine colour types scenes are painted with, re-exported so that a
 /// caller uses the same version this crate reads.
@@ -175,6 +180,10 @@ pub enum Error {
     /// [`PdfWriter::set_ua_profile`]: everything found, each naming its
     /// element.
     NotAccessible(UaProfile, Vec<Violation>),
+    /// The document does not meet the profile set with
+    /// [`PdfWriter::set_pdfa_profile`]: everything found, each naming its
+    /// element or page.
+    NotArchival(PdfA, Vec<Violation>),
     /// The scene uses something this version cannot write yet.
     Unsupported(&'static str),
 }
@@ -222,19 +231,26 @@ impl fmt::Display for Error {
             }
             Error::InvalidTag { element, why } => write!(f, "{element} {why}"),
             Error::UnknownTag(id) => write!(f, "no element has the tag ID {id:?}"),
-            Error::NotAccessible(profile, violations) => {
-                write!(f, "not {profile}: ")?;
-                for (i, v) in violations.iter().enumerate() {
-                    if i > 0 {
-                        f.write_str("; ")?;
-                    }
-                    write!(f, "{v}")?;
-                }
-                Ok(())
-            }
+            Error::NotAccessible(profile, violations) => list(f, profile, violations),
+            Error::NotArchival(profile, violations) => list(f, profile, violations),
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
     }
+}
+
+fn list(
+    f: &mut fmt::Formatter<'_>,
+    profile: &dyn fmt::Display,
+    violations: &[Violation],
+) -> fmt::Result {
+    write!(f, "not {profile}: ")?;
+    for (i, v) in violations.iter().enumerate() {
+        if i > 0 {
+            f.write_str("; ")?;
+        }
+        write!(f, "{v}")?;
+    }
+    Ok(())
 }
 
 impl std::error::Error for Error {
@@ -327,8 +343,9 @@ pub struct PdfWriter {
     info: Option<Info>,
     lang: Option<String>,
     ua: Option<UaProfile>,
-    /// Glyphs without text, noted where `ua` wants every one to have it.
-    glyphs: Vec<(String, &'static str)>,
+    pdfa: Option<PdfA>,
+    /// What the profiles want noted of what was drawn, and where.
+    notes: Vec<(String, Note)>,
 }
 
 impl PdfWriter {
@@ -618,6 +635,88 @@ impl PdfWriter {
         Ok(())
     }
 
+    /// Writes the document to `profile`, for archiving: PDF/A-2 or -3, at
+    /// level B, U or A. It is given an sRGB output intent with a colour
+    /// profile, and says what it is in its XMP metadata. Set it before
+    /// adding pages, or it is [`Error::InvalidCatalog`]: it changes how they
+    /// are written. It goes together with a PDF/UA profile.
+    ///
+    /// [`finish`](Self::finish) then checks what the profile forbids, and
+    /// refuses with [`Error::NotArchival`], listing every violation: colours
+    /// in CMYK (or a spot colour's CMYK alternate), which an sRGB intent
+    /// does not cover, `.notdef` glyphs, and at levels U and A glyphs
+    /// without source text. Level A needs a tagged document too. Smooth
+    /// images are written without `/Interpolate`, which PDF/A forbids, so
+    /// viewers choose how to scale them.
+    ///
+    /// The finished [`Document`] is held to the profile as well: saving it
+    /// encrypted, or after an edit the profile forbids, is refused.
+    pub fn set_pdfa_profile(&mut self, profile: PdfA) -> Result<()> {
+        if !self.pages.is_empty() {
+            return Err(Error::InvalidCatalog(
+                "a PDF/A profile is set before pages are added",
+            ));
+        }
+        self.pdfa = Some(profile);
+        Ok(())
+    }
+
+    /// What the profiles set want of the pages.
+    fn wants(&self) -> Wants {
+        let ua = self.ua.is_some();
+        let pdfa = |test: fn(PdfA) -> bool| self.pdfa.is_some_and(test);
+        Wants {
+            marked: ua || pdfa(PdfA::needs_tags),
+            every_glyph: ua || pdfa(PdfA::needs_unicode),
+            notdef: ua || self.pdfa.is_some(),
+            private_use: pdfa(PdfA::needs_tags),
+            cmyk: self.pdfa.is_some(),
+        }
+    }
+
+    /// What `profile` forbids that only the writer sees.
+    fn archival_violations(&self, profile: PdfA) -> Vec<Violation> {
+        let mut out = Vec::new();
+        let mut report = |clause, element: String, problem: &str| {
+            out.push(Violation {
+                clause,
+                element,
+                problem: problem.to_owned(),
+            });
+        };
+        for (element, note) in &self.notes {
+            let clause = match note {
+                Note::Cmyk => "6.2.4.3",
+                Note::Notdef => "6.2.11.8",
+                Note::NoText(_) if profile.needs_unicode() => "6.2.11.7.2",
+                Note::PrivateUse => "6.2.11.7.3",
+                Note::NoText(_) => continue,
+            };
+            report(clause, element.clone(), note.problem());
+        }
+        for (i, page) in self.pages.iter().enumerate() {
+            let side = 3.0..=14400.0;
+            if !side.contains(&page.size.0) || !side.contains(&page.size.1) {
+                report(
+                    "6.1.13",
+                    format!("page {}", i + 1),
+                    "is not between 3 and 14400 points on each side",
+                );
+            }
+        }
+        if self.streams.iter().any(|s| s.nesting() > MAX_STATE_DEPTH) {
+            report(
+                "6.1.13",
+                "the document".into(),
+                "nests layers so that graphics states are over 28 deep",
+            );
+        }
+        if profile.needs_tags() && !self.tags.has_content() {
+            report("6.7", "the document".into(), "has no tagged content");
+        }
+        out
+    }
+
     /// How many pages have been added.
     pub fn page_count(&self) -> usize {
         self.pages.len()
@@ -659,19 +758,19 @@ impl PdfWriter {
         shadow::check(resolved, scale, &self.shadows)?;
         let page = self.pages.len();
         self.tags.check(resolved, page)?;
-        let ua = self.ua.is_some();
-        let marked = ua || tags::is_tagged(resolved);
+        let wants = self.wants();
+        let marked = wants.marked || tags::is_tagged(resolved);
         let mut writer = page::PageWriter::new(
             &mut self.fonts,
             &mut self.images,
             &mut self.streams,
             &mut self.resources,
             self.shadows,
-            Marks::new(marked, ua, page),
+            Marks::new(marked, wants, page),
         );
         let (content, srgb_group) = writer.write(resolved, scale, width, height)?;
         let mut marks = writer.into_marks();
-        self.glyphs.append(&mut marks.glyphs);
+        self.notes.append(&mut marks.notes);
         self.tags.merge(page, marks);
         self.pages.push(PageRecord {
             content,
@@ -703,13 +802,21 @@ impl PdfWriter {
                     info: self.info.as_ref(),
                     lang: self.lang.as_deref(),
                     viewer: &self.viewer_preferences,
-                    glyphs: &self.glyphs,
+                    notes: &self.notes,
                 },
             );
             if !violations.is_empty() {
                 return Err(Error::NotAccessible(profile, violations));
             }
         }
+        if let Some(profile) = self.pdfa {
+            let violations = self.archival_violations(profile);
+            if !violations.is_empty() {
+                return Err(Error::NotArchival(profile, violations));
+            }
+        }
+        // PDF/A forbids interpolation hints.
+        let interpolate = self.pdfa.is_none();
 
         let mut doc = Document::new()?;
         let store = doc.store_mut();
@@ -774,7 +881,9 @@ impl PdfWriter {
             dict.insert("Height", i64::from(image.height));
             dict.insert("ColorSpace", Name::from("DeviceGray"));
             dict.insert("BitsPerComponent", 8i64);
-            dict.insert("Interpolate", true);
+            if interpolate {
+                dict.insert("Interpolate", true);
+            }
             dict.insert("Filter", Name::from("FlateDecode"));
             let raw = otf_pdf_syntax::filters::flate_encode(&image.samples)?;
             mask_image_ids.push(store.add(Object::Stream(Stream {
@@ -827,7 +936,7 @@ impl PdfWriter {
             }))?);
         }
         for (handle, entry) in &self.images {
-            for (name, id) in images::embed(store, *handle, entry)? {
+            for (name, id) in images::embed(store, *handle, entry, interpolate)? {
                 xobjects.insert(name.as_str(), id);
             }
         }
@@ -889,6 +998,9 @@ impl PdfWriter {
             if let Some(contents) = contents.filter(|c| !c.is_empty()) {
                 annot.insert("Contents", resources::text_string(&contents));
             }
+            if self.pdfa.is_some() {
+                annot.insert("F", 4i64); // Print, which PDF/A asks for.
+            }
             let id = doc.store_mut().add(Object::Dict(annot))?;
             link_objects.push((link.page, id));
             list.push(Object::Ref(id));
@@ -941,8 +1053,44 @@ impl PdfWriter {
         if let Some(profile) = self.ua {
             doc.set_pdfua_part(Some(profile.part()))?;
         }
+        if let Some(profile) = self.pdfa {
+            add_output_intent(&mut doc)?;
+            doc.set_pdfa(Some(profile))?;
+            let violations = doc.pdfa_violations(profile)?;
+            if !violations.is_empty() {
+                return Err(Error::NotArchival(profile, violations));
+            }
+        }
         Ok(doc)
     }
+}
+
+/// How deep `q` may nest in PDF/A (6.1.13).
+const MAX_STATE_DEPTH: usize = 28;
+
+/// Says the document's device colours are sRGB, with the profile embedded.
+fn add_output_intent(doc: &mut Document) -> Result<()> {
+    let mut dict = Dict::new();
+    dict.insert("N", 3i64);
+    let profile = doc.store_mut().add(Object::Stream(Stream {
+        dict,
+        raw: icc::srgb().into(),
+    }))?;
+    let name = resources::text_string("sRGB IEC61966-2.1");
+    let mut intent = Dict::new();
+    intent.insert("Type", Name::from("OutputIntent"));
+    intent.insert("S", Name::from("GTS_PDFA1"));
+    intent.insert("OutputConditionIdentifier", name.clone());
+    intent.insert("Info", name);
+    intent.insert("DestOutputProfile", profile);
+    let intent = doc.store_mut().add(Object::Dict(intent))?;
+    let id = doc
+        .catalog_id()
+        .ok_or(Error::Unsupported("a document without a catalog"))?;
+    let mut catalog = doc.catalog();
+    catalog.insert("OutputIntents", vec![Object::Ref(intent)]);
+    doc.store_mut().set(id, Object::Dict(catalog));
+    Ok(())
 }
 
 /// Points per scene unit, or `None` for a unit with no physical size.

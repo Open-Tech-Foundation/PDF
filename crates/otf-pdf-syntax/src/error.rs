@@ -45,6 +45,9 @@ pub enum Error {
     /// An incremental save was refused because appending would be unsafe
     /// or impossible; the string says why. A full save still works.
     IncrementalSaveRefused(&'static str),
+    /// A document that claims a PDF/A profile was not saved, as it would
+    /// break it; the string says how.
+    NotPdfA(String),
 }
 
 impl Error {
@@ -75,6 +78,7 @@ impl fmt::Display for Error {
             Self::IncrementalSaveRefused(reason) => {
                 write!(f, "incremental save refused: {reason}; save in full")
             }
+            Self::NotPdfA(why) => f.write_str(why),
         }
     }
 }

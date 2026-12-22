@@ -234,6 +234,12 @@ With the profile, `finish` refuses a document that does not meet it
 `Figure "chart" on page 2 has no alternate text (7.3)`. On any `Document`,
 `structure` reads the tree and `set_structure` writes it back edited.
 
+For archiving, `writer.set_pdfa_profile(PdfA::A2u)?` writes PDF/A-2 or -3 at
+level b, u or a, with an sRGB output intent. It goes with the PDF/UA profile.
+`finish` refuses what PDF/A forbids (`Error::NotArchival`), and so does
+`save` after later edits or with encryption (`Error::NotPdfA`). Files can be
+attached to PDF/A-3 with a `relationship` and a `mime_type`.
+
 For print, give a page its trim and bleed (and crop or art) boxes, also in
 scene units. Here an A4 piece has 3 mm of bleed on a 216 × 303 mm page:
 

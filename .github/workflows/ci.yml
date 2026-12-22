@@ -108,7 +108,7 @@ jobs:
       - run: tsr accept
 
   verapdf:
-    name: PDF/UA with veraPDF
+    name: PDF/UA and PDF/A with veraPDF
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

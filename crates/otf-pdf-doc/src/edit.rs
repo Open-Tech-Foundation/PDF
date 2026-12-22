@@ -48,6 +48,26 @@ pub struct AttachmentOptions {
     pub creation_date: Option<String>,
     /// Modification date as a PDF date string.
     pub mod_date: Option<String>,
+    /// How the file relates to the document (`/AFRelationship`), which makes
+    /// it an associated file (`/AF`) of the document. PDF/A-3 needs it, and
+    /// a MIME type.
+    pub relationship: Option<Relationship>,
+}
+
+name_enum! {
+    /// How an attached file relates to the document.
+    Relationship {
+        /// The document was made from it.
+        Source = "Source",
+        /// Data the document shows, in a table or a chart.
+        Data = "Data",
+        /// Another form of the document, such as an invoice as XML.
+        Alternative = "Alternative",
+        /// It adds to the document.
+        Supplement = "Supplement",
+        /// None of these, or not known.
+        Unspecified = "Unspecified",
+    }
 }
 
 pub(crate) fn text(s: &str) -> Object {
@@ -564,7 +584,7 @@ impl Document {
                 self.store_mut().set_trailer_entry("Info", Object::Ref(id));
             }
         }
-        self.write_xmp(info, None)
+        self.write_xmp(info, &xmp::Claims::default())
     }
 
     /// The part of ISO 14289 (PDF/UA) the document's XMP metadata claims
@@ -582,14 +602,20 @@ impl Document {
     /// [`set_info`](Self::set_info) does (D23).
     pub fn set_pdfua_part(&mut self, part: Option<u32>) -> Result<()> {
         let info = self.info();
-        self.write_xmp(&info, Some(part))
+        self.write_xmp(
+            &info,
+            &xmp::Claims {
+                ua: Some(part),
+                ..Default::default()
+            },
+        )
     }
 
     /// Writes the XMP packet for `info`, keeping the conformance claims of
-    /// the one it replaces but for PDF/UA's when `ua` gives it.
-    fn write_xmp(&mut self, info: &Info, ua: Option<Option<u32>>) -> Result<()> {
+    /// the one it replaces but for those `claims` gives.
+    pub(crate) fn write_xmp(&mut self, info: &Info, claims: &xmp::Claims) -> Result<()> {
         let previous = self.xmp_metadata()?;
-        let packet = xmp::packet(info, previous.as_deref(), ua);
+        let packet = xmp::packet(info, previous.as_deref(), claims);
         let mut meta = Dict::new();
         meta.insert("Type", Name::from("Metadata"));
         meta.insert("Subtype", Name::from("XML"));
@@ -679,12 +705,22 @@ impl Document {
         if let Some(desc) = &options.description {
             spec.insert("Desc", text(desc));
         }
+        if let Some(relationship) = options.relationship {
+            spec.insert("AFRelationship", Name::from(relationship.as_str()));
+        }
         let spec = self.store_mut().add(Object::Dict(spec))?;
         let key = encode_text_string(name);
         let mut entries = self.embedded_files()?;
+        let replaced = entries.iter().filter(|(k, _)| *k == key);
+        let replaced: Vec<ObjId> = replaced.filter_map(|(_, v)| v.as_ref()).collect();
         entries.retain(|(k, _)| *k != key);
         entries.push((key, Object::Ref(spec)));
-        let catalog = self.catalog();
+        let mut catalog = self.catalog();
+        self.associate(
+            &mut catalog,
+            &replaced,
+            options.relationship.is_some().then_some(spec),
+        );
         let catalog = self.with_name_tree(catalog, b"EmbeddedFiles", entries)?;
         self.set_catalog(catalog)
     }
@@ -692,15 +728,39 @@ impl Document {
     /// Removes the attachment named `name`; returns whether it existed.
     pub fn remove_attachment(&mut self, name: &str) -> Result<bool> {
         let mut entries = self.embedded_files()?;
+        let gone = entries
+            .iter()
+            .filter(|(k, _)| decode_text_string(k) == name);
+        let gone: Vec<ObjId> = gone.filter_map(|(_, v)| v.as_ref()).collect();
         let before = entries.len();
         entries.retain(|(k, _)| decode_text_string(k) != name);
         if entries.len() == before {
             return Ok(false);
         }
-        let catalog = self.catalog();
+        let mut catalog = self.catalog();
+        self.associate(&mut catalog, &gone, None);
         let catalog = self.with_name_tree(catalog, b"EmbeddedFiles", entries)?;
         self.set_catalog(catalog)?;
         Ok(true)
+    }
+
+    /// Takes `gone` out of the document's associated files and adds `new`.
+    fn associate(&self, catalog: &mut Dict, gone: &[ObjId], new: Option<ObjId>) {
+        let mut files = match catalog.get(b"AF").map(|a| self.store().resolve(a)) {
+            Some(Object::Array(items)) => items,
+            _ => Vec::new(),
+        };
+        let before = files.len();
+        files.retain(|f| f.as_ref().is_none_or(|id| !gone.contains(&id)));
+        if files.len() == before && new.is_none() {
+            return;
+        }
+        files.extend(new.map(Object::Ref));
+        if files.is_empty() {
+            catalog.remove(b"AF");
+        } else {
+            catalog.insert("AF", files);
+        }
     }
 
     fn embedded_files(&self) -> Result<Vec<(Vec<u8>, Object)>> {

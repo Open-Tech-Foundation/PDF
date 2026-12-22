@@ -189,8 +189,7 @@ impl FontEntry {
         if self.stand_ins.contains_key(&glyph) {
             return;
         }
-        let private = |c: &char| matches!(u32::from(*c), 0xE000..=0xF8FF | 0xF0000..);
-        let text = match self.character(glyph).filter(|c| !private(c)) {
+        let text = match self.character(glyph).filter(|c| !is_private_use(*c)) {
             Some(c) => c.to_string(),
             None => text.unwrap_or("\u{200b}").to_owned(),
         };
@@ -229,6 +228,11 @@ impl FontEntry {
     pub fn text_of(&self, glyph: u16) -> Option<&str> {
         self.glyphs.text(GlyphId(u32::from(glyph)))
     }
+}
+
+/// Whether `c` is in a private use area, where it means what one font says.
+pub(crate) fn is_private_use(c: char) -> bool {
+    matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..)
 }
 
 /// The resource name of face `face`.

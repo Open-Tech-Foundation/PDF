@@ -157,6 +157,7 @@ impl View<'_> {
 impl Document {
     /// Saves the document into `sink`.
     pub fn save_to(&self, sink: &mut dyn Sink, options: &SaveOptions) -> Result<()> {
+        self.check_pdfa(options)?;
         let mut out = Out {
             sink,
             pos: 0,

@@ -183,3 +183,36 @@ fn external_corpus_structure() {
         flat(tree) == flat(again)
     });
 }
+
+/// veraPDF's PDF/A-2 and -3 files, named for the clause they test and
+/// whether they conform: the audit finds nothing in one that does, but for
+/// fonts that draw nothing, which the baseline lists. (It does not find
+/// everything in one that does not, as it reads no page content.)
+#[test]
+fn external_corpus_pdfa() {
+    use otf_pdf_doc::PdfA;
+    against_baseline("pdfa", |key, bytes| {
+        let profile = [
+            ("PDF_A-2b/", PdfA::A2b),
+            ("PDF_A-2u/", PdfA::A2u),
+            ("PDF_A-2a/", PdfA::A2a),
+            ("PDF_A-3b/", PdfA::A3b),
+        ]
+        .into_iter()
+        .find(|(dir, _)| key.contains(dir));
+        let Some((_, profile)) = profile else {
+            return true;
+        };
+        let Ok(doc) = Document::open(bytes.to_vec(), OpenOptions::default()) else {
+            return true;
+        };
+        let Ok(found) = doc.pdfa_violations(profile) else {
+            return false;
+        };
+        let name = key.rsplit('/').next().unwrap_or(key);
+        for v in &found {
+            println!("pdfa\t{name}\t{v}");
+        }
+        !name.contains("-pass-") || found.is_empty()
+    });
+}

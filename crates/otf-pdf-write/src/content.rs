@@ -34,6 +34,20 @@ impl Content {
         }
     }
 
+    /// How deep `q` nests.
+    pub fn nesting(&self) -> usize {
+        let (mut depth, mut most) = (0usize, 0);
+        for op in &self.ops {
+            match op.operator.as_slice() {
+                b"q" => depth += 1,
+                b"Q" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            most = most.max(depth);
+        }
+        most
+    }
+
     /// Appends `operator` with `operands`.
     pub fn op(&mut self, operator: &[u8], operands: Vec<Object>) {
         self.ops.push(Operation {

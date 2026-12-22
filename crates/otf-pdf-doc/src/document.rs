@@ -68,6 +68,8 @@ pub struct Attachment {
     pub mime_type: Option<String>,
     /// `/Params /Size`, the declared uncompressed size.
     pub size: Option<u64>,
+    /// `/AFRelationship`: how it relates to the document, if it says.
+    pub relationship: Option<crate::edit::Relationship>,
     /// The embedded file stream.
     pub stream: Option<ObjId>,
 }
@@ -77,6 +79,8 @@ pub struct Attachment {
 pub struct Document {
     pub(crate) store: Store,
     pages: OnceLock<std::result::Result<Arc<Vec<Page>>, Error>>,
+    /// The profile `set_pdfa` claimed, which saving holds it to.
+    pub(crate) pdfa: Option<crate::pdfa::PdfA>,
 }
 
 impl Document {
@@ -93,6 +97,7 @@ impl Document {
         Ok(Self {
             store: Store::new(file),
             pages: OnceLock::new(),
+            pdfa: None,
         })
     }
 
@@ -333,6 +338,9 @@ impl Document {
                     size: params
                         .and_then(|p| p.get_int(b"Size"))
                         .and_then(|s| u64::try_from(s).ok()),
+                    relationship: spec
+                        .get_name(b"AFRelationship")
+                        .and_then(crate::edit::Relationship::from_name),
                     stream: stream_ref,
                 })
             })

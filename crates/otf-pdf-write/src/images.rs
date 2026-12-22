@@ -70,6 +70,17 @@ impl ImageEntry {
         matches!(self.data, ImageData::Samples { alpha: Some(_), .. })
     }
 
+    /// Whether its samples are CMYK.
+    pub fn is_cmyk(&self) -> bool {
+        matches!(
+            self.data,
+            ImageData::Jpeg {
+                space: JpegSpace::Cmyk { .. },
+                ..
+            }
+        )
+    }
+
     pub fn size(&self) -> (u32, u32) {
         match self.data {
             ImageData::Jpeg { width, height, .. } | ImageData::Samples { width, height, .. } => {
@@ -179,6 +190,7 @@ pub(crate) fn embed(
     store: &mut Store,
     handle: ImageRef,
     entry: &ImageEntry,
+    interpolate: bool,
 ) -> Result<Vec<(String, ObjId)>> {
     let mut out = Vec::new();
     // The samples (and mask) are shared by both sampling variants.
@@ -245,7 +257,7 @@ pub(crate) fn embed(
             continue;
         }
         let mut dict = base.clone();
-        if smooth {
+        if smooth && interpolate {
             dict.insert("Interpolate", true);
         }
         let id = store.add(Object::Stream(Stream {

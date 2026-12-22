@@ -12,12 +12,12 @@ use otf_2d_engine_scene::{
 use otf_pdf_syntax::{Dict, Name, Object, PdfString};
 
 use crate::content::{Content, num};
-use crate::fonts::{FontEntry, Fonts, resource_name};
+use crate::fonts::{self, FontEntry, Fonts, resource_name};
 use crate::gradient::{self, Alpha, GradientInk, Placement};
 use crate::images::ImageEntry;
 use crate::resources::{GraphicsState, Mask, MaskImage, MaskSource, Resources, text_string};
 use crate::shadow::ShadowOptions;
-use crate::tags::{Drawing, Marks};
+use crate::tags::{Drawing, Marks, Note};
 use crate::{Error, Result};
 
 /// Writes pages into the writer's shared state.
@@ -389,6 +389,9 @@ impl<'w> PageWriter<'w> {
                 match gradient::gradient(resolved, paint, &placement)? {
                     GradientInk::Solid(color) => color,
                     GradientInk::Pattern { pattern, alpha, .. } => {
+                        if pattern.iter().any(|(_, v)| names(v, b"DeviceCMYK")) {
+                            self.marks.note(Note::Cmyk);
+                        }
                         let name = self.resources.pattern(pattern);
                         content.op(op(b"cs", b"CS"), vec![Object::Name(Name::from("Pattern"))]);
                         content.op(op(b"scn", b"SCN"), vec![Object::Name(name)]);
@@ -410,6 +413,14 @@ impl<'w> PageWriter<'w> {
                 }
             }
         };
+        if let PaintColor::Process(ProcessColor::Cmyk(_))
+        | PaintColor::Spot {
+            alternate: ProcessColor::Cmyk(_),
+            ..
+        } = color
+        {
+            self.marks.note(Note::Cmyk);
+        }
         let (ink, alpha) = self.ink(resolved, color)?;
         match ink {
             Ink::Gray(g) => content.nums(op(b"g", b"G"), &[g]),
@@ -507,6 +518,9 @@ impl<'w> PageWriter<'w> {
         let (w, h) = entry.size();
         let (w, h) = (f64::from(w), f64::from(h));
         self.transparent |= entry.has_alpha();
+        if entry.is_cmyk() {
+            self.marks.note(Note::Cmyk);
+        }
         let name = entry.draw(image, sampling);
         content.nums(b"cm", &[w, 0.0, 0.0, -h, 0.0, h]);
         content.op(b"Do", vec![Object::Name(name)]);
@@ -623,10 +637,9 @@ impl<'w> PageWriter<'w> {
         let Some(font) = self.fonts.get_mut(face) else {
             return Err(Error::MissingFont(handle));
         };
-        let every_glyph = self.marks.every_glyph;
-        let (segments, problem) = plan_text(font, &ids, run, every_glyph);
-        if let Some(problem) = problem.filter(|_| every_glyph) {
-            self.marks.glyph_problem(problem);
+        let (segments, notes) = plan_text(font, &ids, run, self.marks.every_glyph());
+        for note in notes {
+            self.marks.note(note);
         }
         let skew = f64::from(options.synthetic_skew);
         for segment in segments {
@@ -658,6 +671,16 @@ impl<'w> PageWriter<'w> {
     }
 }
 
+/// Whether the name `name` is in `object`.
+fn names(object: &Object, name: &[u8]) -> bool {
+    match object {
+        Object::Name(n) => n.as_bytes() == name,
+        Object::Array(items) => items.iter().any(|i| names(i, name)),
+        Object::Dict(d) => d.iter().any(|(_, v)| names(v, name)),
+        _ => false,
+    }
+}
+
 /// Glyphs of a run (indices, in drawing order), and the text they stand for
 /// when that has to be given as `/ActualText`.
 #[derive(Debug, PartialEq)]
@@ -679,6 +702,8 @@ impl Segment {
         }
     }
 }
+
+const NO_TEXT: Note = Note::NoText("has glyphs that stand for no text");
 
 /// Decides how each glyph's text reaches the PDF, and the order glyphs are
 /// drawn in, recording the glyphs as used.
@@ -704,10 +729,11 @@ fn plan_text(
     ids: &[u16],
     run: &GlyphRunView<'_>,
     every_glyph: bool,
-) -> (Vec<Segment>, Option<&'static str>) {
-    let mut problem = ids
-        .contains(&0)
-        .then_some("draws .notdef, a character its font does not have");
+) -> (Vec<Segment>, Vec<Note>) {
+    let mut notes = Vec::new();
+    if ids.contains(&0) {
+        notes.push(Note::Notdef);
+    }
     let all = |actual: Option<String>| {
         vec![Segment {
             glyphs: (0..ids.len()).collect(),
@@ -718,13 +744,14 @@ fn plan_text(
         for id in ids {
             font.use_glyph(*id, None);
         }
-        return (
-            all(None),
-            problem.or(Some("has glyphs drawn without their source text")),
-        );
+        notes.push(Note::NoText("has glyphs drawn without their source text"));
+        return (all(None), notes);
     };
     let text = source.text;
     let clusters = source.clusters;
+    if text.chars().any(fonts::is_private_use) {
+        notes.push(Note::PrivateUse);
+    }
     let increasing = clusters.windows(2).all(|w| w.first() <= w.get(1));
     let decreasing = clusters.windows(2).all(|w| w.first() >= w.get(1));
     if clusters.len() != ids.len() || !(increasing || decreasing) {
@@ -735,9 +762,9 @@ fn plan_text(
             }
         }
         if text.is_empty() {
-            problem = problem.or(Some("has glyphs that stand for no text"));
+            notes.push(NO_TEXT);
         }
-        return (all((!text.is_empty()).then(|| text.to_owned())), problem);
+        return (all((!text.is_empty()).then(|| text.to_owned())), notes);
     }
 
     // A cluster's text runs to the next cluster in logical order.
@@ -770,9 +797,9 @@ fn plan_text(
             }
         }
         if cluster.is_empty() {
-            problem = problem.or(Some("has glyphs that stand for no text"));
+            notes.push(NO_TEXT);
         } else if cluster.contains(['\0', '\u{feff}', '\u{fffe}']) {
-            problem = problem.or(Some("has a glyph for a character that is not text"));
+            notes.push(Note::NoText("has a glyph for a character that is not text"));
         }
         let actual = match bases.as_slice() {
             _ if cluster.is_empty() => None,
@@ -798,7 +825,7 @@ fn plan_text(
         Segment::push(&mut segments, plain, None);
         start = end;
     }
-    (segments, problem)
+    (segments, notes)
 }
 
 /// Shows glyphs `indices` of a run: a text matrix at the first glyph, then a

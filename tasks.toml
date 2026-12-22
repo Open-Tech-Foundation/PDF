@@ -85,11 +85,11 @@ run = "cargo build --release -p otf-pdf-cli && python3 scripts/check-interop.py"
 run = "cargo test -p otf-pdf-write --test acceptance && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
 env = { OTF_PDF_REQUIRE_TOOLS = "1" }
 
-# The PDF/UA-1 samples the tests write must pass veraPDF, and one that only
-# claims to conform must not. Needs veraPDF, or podman or docker to run its
+# The PDF/UA-1 and PDF/A samples the tests write must pass veraPDF, and ones
+# that only claim to conform must not. Needs veraPDF, or podman or docker to run its
 # pinned image.
 [tasks.verapdf]
-run = "cargo test -p otf-pdf-write --test ua && ./scripts/check-verapdf.sh"
+run = "cargo test -p otf-pdf-write --test ua --test pdfa && ./scripts/check-verapdf.sh"
 
 # A short run per target: a regression gate, not a discovery campaign. Needs
 # cargo-fuzz and nightly.

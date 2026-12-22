@@ -248,24 +248,76 @@ pub(crate) struct Marks {
     pub streams: Vec<usize>,
     /// The page's index, for naming its elements.
     page: usize,
-    /// Whether every glyph must have its text (D54), and where one does
-    /// not.
+    /// What the document's profiles want noted, and what was.
+    wants: Wants,
+    pub notes: Vec<(String, Note)>,
+}
+
+/// Something drawn that a profile may not allow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Note {
+    /// Glyphs whose text is not known, and why.
+    NoText(&'static str),
+    /// The missing-character glyph.
+    Notdef,
+    /// Text in a private use area.
+    PrivateUse,
+    /// A colour in `DeviceCMYK`.
+    Cmyk,
+}
+
+impl Note {
+    pub fn problem(self) -> &'static str {
+        match self {
+            Note::NoText(why) => why,
+            Note::Notdef => "draws .notdef, a character its font does not have",
+            Note::PrivateUse => "has private-use characters, which stand for no known text",
+            Note::Cmyk => {
+                "uses CMYK, or a spot colour with a CMYK alternate; \
+                 the output intent is sRGB"
+            }
+        }
+    }
+}
+
+/// Which [`Note`]s the document's profiles ask for (D54, D55).
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Wants {
+    /// Mark everything, tagged or not.
+    pub marked: bool,
+    /// Text for every glyph.
     pub every_glyph: bool,
-    pub glyphs: Vec<(String, &'static str)>,
+    pub notdef: bool,
+    pub private_use: bool,
+    pub cmyk: bool,
 }
 
 impl Marks {
-    pub fn new(active: bool, every_glyph: bool, page: usize) -> Marks {
+    pub fn new(active: bool, wants: Wants, page: usize) -> Marks {
         Marks {
             active,
-            every_glyph,
+            wants,
             page,
             ..Marks::default()
         }
     }
 
-    /// Notes that a glyph of the innermost element has no usable text.
-    pub fn glyph_problem(&mut self, problem: &'static str) {
+    /// Whether every glyph must have its text.
+    pub fn every_glyph(&self) -> bool {
+        self.wants.every_glyph
+    }
+
+    /// Notes something the innermost element draws, if a profile asks.
+    pub fn note(&mut self, note: Note) {
+        let wanted = match note {
+            Note::NoText(_) => self.wants.every_glyph,
+            Note::Notdef => self.wants.notdef,
+            Note::PrivateUse => self.wants.private_use,
+            Note::Cmyk => self.wants.cmyk,
+        };
+        if !wanted {
+            return;
+        }
         let element = self
             .stack
             .iter()
@@ -275,10 +327,10 @@ impl Marks {
                 Open::Artifact => Some(describe("an artifact", None, self.page)),
                 Open::Transparent => None,
             })
-            .unwrap_or_else(|| describe("untagged text", None, self.page));
-        let found = (element, problem);
-        if !self.glyphs.contains(&found) {
-            self.glyphs.push(found);
+            .unwrap_or_else(|| describe("untagged content", None, self.page));
+        let found = (element, note);
+        if !self.notes.contains(&found) {
+            self.notes.push(found);
         }
     }
 
@@ -474,6 +526,15 @@ impl Element {
 impl Tags {
     pub fn set_attributes(&mut self, id: String, attributes: TagAttributes) {
         self.attributes.insert(id, attributes);
+    }
+
+    /// Whether any element holds content or a link.
+    pub fn has_content(&self) -> bool {
+        self.elements.iter().any(|e| {
+            e.kids
+                .iter()
+                .any(|k| matches!(k, Kid::Content { .. } | Kid::Link(_)))
+        })
     }
 
     pub fn element(&self, id: &str) -> Option<usize> {

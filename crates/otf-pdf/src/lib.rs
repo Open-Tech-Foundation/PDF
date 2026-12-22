@@ -27,9 +27,9 @@
 
 pub use otf_pdf_doc::{
     Attachment, AttachmentOptions, Document, Duplex, Encryption, Info, LabelStyle, OutlineItem,
-    Page, PageLabels, PageLayout, PageMode, Rect, SanitizeOptions, SanitizeReport, SaveMode,
-    SaveOptions, Store, StructureElement, StructureNode, TableScope, ViewerPreferences,
-    decode_text_string, encode_text_string,
+    Page, PageLabels, PageLayout, PageMode, PdfA, Rect, Relationship, SanitizeOptions,
+    SanitizeReport, SaveMode, SaveOptions, Store, StructureElement, StructureNode, TableScope,
+    ViewerPreferences, Violation, decode_text_string, encode_text_string,
 };
 pub use otf_pdf_font::FontCache;
 pub use otf_pdf_text::{PageText, TextChar, TextExtractor, TextLine, Word};
@@ -51,7 +51,7 @@ pub mod content {
 pub mod write {
     pub use otf_pdf_write::{
         Bookmark, Duplex, Error, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode,
-        PdfWriter, Result, TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
+        PdfA, PdfWriter, Result, TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
         Violation, color, geom, pixels, scene,
     };
 }

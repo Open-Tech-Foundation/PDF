@@ -339,3 +339,17 @@ Amends D37's tags. A scene's content tags (2D-Engine D-65) become the document's
 - **The claim** (`pdfuaid:part`) is in the XMP packet, and `set_info` keeps it (D23). `Document::set_pdfua_part` makes the claim alone, without checks, for callers who edit files.
 - **veraPDF** (`tsr verapdf`, its own CI job, image pinned at 1.30.4) finds no failure in a two-page sample in Tamil and English with every kind of content and element. A document that only claims to conform must fail, so a check that passes everything is noticed. Taking the stand-ins out makes the sample fail 7.21.7.
 - Software checks only this much. Whether alternate text says what a figure shows, and whether the order drawn is the order to read, takes a person.
+
+## D55: PDF/A-2 and PDF/A-3 output
+`PdfWriter::set_pdfa_profile(PdfA)` writes PDF/A-2 or -3 at level B, U or A, alone or with PDF/UA-1 (D54). As there, a document conforms or is refused with every violation listed, and the rules are data.
+- **Two places check.** The writer checks what only it sees: colours, glyphs, tags, page sizes, how deep `q` nests. `Document::pdfa_violations` audits objects, with a table of clauses and tests of one dictionary.
+- **The finished document is held to its claim.** After `finish` a caller can still attach files, set actions or ask for encryption, so `save` runs the audit again and refuses with `Error::NotPdfA`. Only a claim made in the session holds: a file opened with a claim saves as before, since it was not our claim. `set_pdfa(None)` lifts it.
+- **Colour.** The output intent is sRGB, which covers DeviceRGB and DeviceGray. It does not cover DeviceCMYK, so CMYK ink, a CMYK JPEG and a spot colour's CMYK alternate are refused rather than converted. A CMYK output intent needs a press profile, whose licence is the caller's: not offered yet.
+- **The ICC profile is ours** (`icc.rs`, under 700 bytes): built from the published primaries and curve of IEC 61966-2-1, so no licence comes with it. No sibling project makes one.
+- **Interpolation.** PDF/A forbids `/Interpolate`. Shadow masks and smooth images are written without it under the profile, so a viewer chooses how to scale them. This is the one thing the profile changes in how a page may look.
+- **Unicode** (levels U and A) uses D54's stand-ins. Level A refuses private-use characters, which would need an `/ActualText` that says what they mean.
+- **PDF/A and PDF/UA together:** PDF/A does not know the PDF/UA identification, so the XMP packet describes its schema.
+- **Attachments.** PDF/A-2 takes only PDF/A files, which we cannot validate, so it takes none. PDF/A-3 takes any that say how they relate to the document (`AttachmentOptions::relationship`) and have a MIME type. Factur-X builds on this.
+- **Links** get the Print flag, as every annotation must.
+- **The audit** reads no page content. It reports a font that is not embedded even if nothing is drawn with it, which the standard lets be: 8 of veraPDF's conforming files, listed in `corpus/baseline/pdfa.txt`. It finds nothing in any other conforming file of parts 2 and 3 there, and where it reports a non-conforming file its clause numbers agree with the file's.
+- Checked with veraPDF (`tsr verapdf`): the D54 sample at all six profiles, one file that is PDF/A-2a and PDF/UA-1 at once, a plain untagged page, and an attachment in PDF/A-3b, with no failure. The same samples without their output intent must fail.

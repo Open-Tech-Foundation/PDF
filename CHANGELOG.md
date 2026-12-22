@@ -9,6 +9,24 @@ versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **otf-pdf-write:** PDF/A output (D55): PDF/A-2b, 2u, 2a, 3b, 3u and 3a,
+  with `PdfWriter::set_pdfa_profile`, alone or together with PDF/UA-1. The
+  document gets an output intent with an sRGB ICC profile of our own, and
+  its identification in XMP. What the profile forbids is
+  `Error::NotArchival`, listing every violation with its element: CMYK
+  colours, `.notdef`, text without Unicode at levels U and A, untagged
+  documents at level A, and page sizes and nesting past its limits.
+  `tsr verapdf` checks a sample of every profile, with no failures.
+- **otf-pdf-doc:** `Document::pdfa` reads the PDF/A identification and
+  `set_pdfa` sets it. A document claimed so is held to it: saving it
+  encrypted, as PDF 2.0, without an output intent, or with something the
+  profile forbids is `Error::NotPdfA`. `pdfa_violations` is the audit it
+  uses: external streams, LZW, fonts not embedded, JavaScript and other
+  actions, hidden annotations, interpolated images, forms with XFA, and
+  attachments.
+- **otf-pdf-doc:** `AttachmentOptions::relationship` makes an attachment an
+  associated file (`/AFRelationship`, `/AF`), as PDF/A-3 asks;
+  `Attachment::relationship` reads it.
 - **otf-pdf-write:** PDF/UA-1 output (D54). `PdfWriter::set_ua_profile`
   writes a document to the profile and says so in its XMP metadata.
   `finish` checks the rules: a title shown in the window, a language, tagged
@@ -60,6 +78,9 @@ versioning: [SemVer](https://semver.org/).
   poppler and qpdf; the writer fuzz target sets them.
 
 ### Changed
+- **otf-pdf-syntax, otf-pdf-doc:** `Error` has a new variant, `NotPdfA`, and
+  `AttachmentOptions` and `Attachment` a new field, `relationship`. Code
+  that matches or builds them in full needs the addition.
 - **otf-pdf-write:** Content tags are no longer written as nested marked
   content with `/Alt` and `/Lang` on the page: those are on the structure
   tree's elements now. A tag with only an ID writes nothing, where it wrote

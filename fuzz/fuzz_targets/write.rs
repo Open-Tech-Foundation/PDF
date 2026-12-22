@@ -16,8 +16,8 @@ use otf_pdf_write::scene::{
     StrokeStyle,
 };
 use otf_pdf_write::{
-    Bookmark, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfWriter, TableScope,
-    TagAttributes, Target, UaProfile, ViewerPreferences,
+    Bookmark, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfA, PdfWriter,
+    TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
 };
 
 /// Reads the input front to back; past its end, zeros.
@@ -288,6 +288,11 @@ fuzz_target!(|data: &[u8]| {
         prefs.display_doc_title = true;
         w.set_viewer_preferences(prefs).expect("preferences");
     }
+    // And to PDF/A, whose claim holds the document when it is saved.
+    let pdfa = PdfA::ALL.get(usize::from(b.u8() % 24)).copied();
+    if let Some(profile) = pdfa {
+        w.set_pdfa_profile(profile).expect("no page yet");
+    }
     let font = otf_fonts_core::Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).ok();
     let given = font
         .as_ref()
@@ -382,6 +387,7 @@ fuzz_target!(|data: &[u8]| {
         );
         reopened.named_destinations().expect("and destinations");
         assert_eq!(reopened.pdfua_part(), ua.then_some(1));
+        assert_eq!(reopened.pdfa(), pdfa);
         // A tagged document is one tree, and writing it back changes nothing.
         let tree = reopened.structure().expect("and structure");
         assert_eq!(reopened.is_tagged(), tree.len() == 1);
