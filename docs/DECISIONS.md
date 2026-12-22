@@ -296,3 +296,13 @@ The six reading targets fuzz what a PDF file feeds us. The writer's inputs are t
 - **A linear-light scene** is written as before, with no page group and its forms' groups naming no space. Its translucency renders as encoded-sRGB mixing in viewers (153 where the engine gives 203), the difference D-62 leaves to the writer. Writing linear light faithfully would need every translucent region rasterized; a caller who wants the browser's result declares sRGB.
 - The group is the page's: a document can mix pages of either space.
 - Checked with poppler's Splash and Cairo (153 ± 1 for 60% white over black in both spaces, with the engine at 153 and 203), the groups' presence for each kind of transparency and its absence otherwise, and byte-identical output for opaque pages. The writer fuzz target sets either space.
+
+## D51: Page labels, destinations and how a document opens
+The catalog's entries for numbering, addressing and opening a document were missing from creation. They live in `otf-pdf-doc` as typed setters and readers on `Document`, so an existing file can be edited too, and `PdfWriter` exposes the same types, because pages, and so destinations, are known there by index and scene units.
+- **`PdfWriter` checks what it can at once and the rest in `finish`,** as bookmarks do (D41): a destination or label may name a page not added yet. A missing page or name is an error, not a dead link.
+- **Named destinations** go in the `/Names /Dests` name tree, keyed by the name as a text string. A name added twice is refused: links already made to it would silently go elsewhere. On a `Document`, adding a name replaces it, in the old `/Dests` dictionary too.
+- **The open action** is a place in the document. The writer refuses a URI: opening a file should not open a web page. `Document::set_open_action` takes any action, for callers who edit files.
+- **Page labels** always cover page 0, as the tree must; pages before the first range given are numbered from 1. They go by index and do not follow pages moved later.
+- **Reading is lenient:** an unknown name or a wrong type is as if absent. A label's number is written in digits past 9 999 in Roman numerals or 100 letters, so a hostile start value cannot ask for millions of characters.
+- **Viewer preferences** at their default are not written, and entries `ViewerPreferences` does not cover are kept.
+- Checked by reading back, `pdfinfo -dests`, `qpdf --check`, and poppler-glib (labels, page mode and layout, print scaling, duplex, finding a destination). poppler-glib does not report the other preferences, so those are checked by our reader only.

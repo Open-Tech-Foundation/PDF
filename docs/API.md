@@ -178,6 +178,33 @@ doc.set_info(&Info { title: Some("Invoice 1042".into()), ..Info::default() })?;
 
 A link has no border: the page draws what it looks like.
 
+Page numbering, named destinations and how the document opens are set on
+the writer as well. Pages and names are checked by `finish`:
+
+```rust
+use otf_pdf::write::{LabelStyle, PageLabels, PageLayout, PageMode, ViewerPreferences};
+
+writer.set_page_labels(vec![
+    PageLabels::new(0, LabelStyle::LowerRoman),                   // i, ii
+    PageLabels::new(2, LabelStyle::Decimal),                      // 1, 2, 3
+    PageLabels::new(9, LabelStyle::UpperLetters).with_prefix("App-"), // App-A
+])?;
+writer.add_named_destination("totals", 2, Some(Point::new(0.0, 120.0)))?; // file.pdf#totals
+writer.add_link(0, area, Target::named("totals"))?;
+writer.set_page_mode(PageMode::Outlines);      // open with the bookmarks shown
+writer.set_page_layout(PageLayout::OneColumn);
+writer.set_open_action(Target::page(2))?;
+let mut prefs = ViewerPreferences::default();
+prefs.display_doc_title = true;
+writer.set_viewer_preferences(prefs)?;
+```
+
+On any `Document`, `page_label_texts` gives each page's label, and
+`page_labels`, `named_destinations`, `page_mode`, `page_layout`,
+`viewer_preferences` and `open_action` read the rest. The matching setters
+edit an existing file. Labels go by page index, so set them after adding,
+removing or reordering pages.
+
 For print, give a page its trim and bleed (and crop or art) boxes, also in
 scene units. Here an A4 piece has 3 mm of bleed on a 216 × 303 mm page:
 

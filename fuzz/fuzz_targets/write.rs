@@ -15,7 +15,9 @@ use otf_pdf_write::scene::{
     GlyphOptions, ImageRef, Paint, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
     StrokeStyle,
 };
-use otf_pdf_write::{PageBoxes, PdfWriter, Target};
+use otf_pdf_write::{
+    Bookmark, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfWriter, Target,
+};
 
 /// Reads the input front to back; past its end, zeros.
 struct Bytes<'a>(&'a [u8]);
@@ -116,6 +118,45 @@ fn paint(s: &mut SceneBuilder<'_>, b: &mut Bytes) -> Paint {
             stops,
             extend,
         }
+    }
+}
+
+/// One of a few names, so that some meet, or an arbitrary one.
+fn name(b: &mut Bytes) -> String {
+    match b.u8() % 4 {
+        0 => "a".into(),
+        1 => "b".into(),
+        _ => String::from_utf8_lossy(b.take(6)).into_owned(),
+    }
+}
+
+/// The catalog's entries (D51): destinations, labels, and how the document
+/// opens. Missing pages and names are refused at the end.
+fn catalog(w: &mut PdfWriter, b: &mut Bytes) {
+    for _ in 0..b.u8() % 3 {
+        let at = (b.u8() % 2 == 0).then(|| Point::new(b.f64(), b.f64()));
+        let _ = w.add_named_destination(name(b), usize::from(b.u8() % 3), at);
+    }
+    let styles = [
+        LabelStyle::Decimal,
+        LabelStyle::UpperRoman,
+        LabelStyle::LowerLetters,
+    ];
+    let labels = (0..b.u8() % 3)
+        .map(|_| {
+            PageLabels::new(usize::from(b.u8() % 3), styles[usize::from(b.u8() % 3)])
+                .with_prefix(name(b))
+                .starting_at(u32::from(b.u16()) << (b.u8() % 17))
+        })
+        .collect();
+    let _ = w.set_page_labels(labels);
+    match b.u8() % 4 {
+        0 => w.set_page_mode(PageMode::FullScreen),
+        1 => w.set_page_layout(PageLayout::OneColumn),
+        2 => {
+            let _ = w.set_open_action(Target::named(name(b)));
+        }
+        _ => w.set_bookmarks(vec![Bookmark::new(name(b), Target::named(name(b)))]),
     }
 }
 
@@ -271,7 +312,8 @@ fuzz_target!(|data: &[u8]| {
     }
     for _ in 0..b.u8() % 3 {
         let area = Rect::new(b.f64(), b.f64(), b.f64(), b.f64());
-        let target = match b.u8() % 3 {
+        let target = match b.u8() % 4 {
+            3 => Target::named(name(&mut b)),
             0 => Target::uri(String::from_utf8_lossy(b.take(16)).into_owned()),
             1 => Target::page(usize::from(b.u8() % 4)),
             _ => Target::page_at(usize::from(b.u8() % 4), Point::new(b.f64(), b.f64())),
@@ -284,11 +326,20 @@ fuzz_target!(|data: &[u8]| {
         let _ = w.set_page_boxes(usize::from(b.u8() % 4), boxes);
     }
 
+    if b.u8() % 2 == 0 {
+        catalog(&mut w, &mut b);
+    }
+
     if let Ok(doc) = w.finish() {
         let saved = doc
             .save(&SaveOptions::default())
             .expect("a finished document saves");
         let reopened = Document::open(saved, OpenOptions::default()).expect("and reopens");
         assert_eq!(reopened.pages().expect("with its pages").len(), pages);
+        assert_eq!(
+            reopened.page_label_texts().expect("and labels").len(),
+            pages
+        );
+        reopened.named_destinations().expect("and destinations");
     }
 });

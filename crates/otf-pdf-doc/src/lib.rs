@@ -3,6 +3,7 @@
 //! edits, and full and incremental save.
 #![forbid(unsafe_code)]
 
+mod catalog;
 mod document;
 mod edit;
 mod lang;
@@ -13,6 +14,7 @@ mod store;
 mod text;
 mod xmp;
 
+pub use catalog::{Duplex, LabelStyle, PageLabels, PageLayout, PageMode, ViewerPreferences};
 pub use document::{Attachment, Document, Info, OutlineItem, name_tree};
 pub use edit::{AttachmentOptions, import};
 pub use pages::{Page, Rect};

@@ -31,7 +31,8 @@
 //! through [`PdfWriter::add_image`] or [`PdfWriter::add_encoded_image`]
 //! (D40). Links and bookmarks are added with [`PdfWriter::add_link`] and
 //! [`PdfWriter::set_bookmarks`] (D41); page boxes for print with
-//! [`PdfWriter::set_page_boxes`] (D46). Box shadows are images of their
+//! [`PdfWriter::set_page_boxes`] (D46). Page labels, named destinations and
+//! how the document opens are set on the writer too (D51). Box shadows are images of their
 //! density used as soft masks, at [`PdfWriter::set_shadow_resolution`]
 //! (D49). Variable fonts are drawn at each
 //! run's position and CFF2 fonts embedded as CFF (D42). Document info is set
@@ -53,7 +54,7 @@ mod shadow;
 use std::collections::BTreeMap;
 use std::fmt;
 
-use otf_2d_engine_geom::{Rect, Size};
+use otf_2d_engine_geom::{Point, Rect, Size};
 use otf_2d_engine_scene::{
     FontIdentity, FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene, SceneUnit,
     VectorParams,
@@ -67,10 +68,14 @@ use crate::content::Content;
 use crate::fonts::Fonts;
 use crate::images::ImageEntry;
 pub use crate::links::{Bookmark, Target};
-use crate::links::{Link, PageSpace};
+use crate::links::{Destination, Link, PageSpace, Places};
 use crate::resources::{MaskSource, Resources};
 use crate::shadow::ShadowOptions;
 pub use crate::shadow::{DEFAULT_MAX_MASK_PIXELS, DEFAULT_SHADOW_RESOLUTION};
+
+/// How the document is numbered and opened, for [`PdfWriter`]'s catalog
+/// setters.
+pub use otf_pdf_doc::{Duplex, LabelStyle, PageLabels, PageLayout, PageMode, ViewerPreferences};
 
 /// The 2D-Engine colour types scenes are painted with, re-exported so that a
 /// caller uses the same version this crate reads.
@@ -106,6 +111,13 @@ pub enum Error {
     InvalidVariations(FontRef),
     /// A link or bookmark names a page the document does not have.
     InvalidPage(usize),
+    /// A link, bookmark or open action names a destination that was not
+    /// added with [`PdfWriter::add_named_destination`].
+    UnknownDestination(String),
+    /// A named destination has no name, or one already taken.
+    InvalidDestination(&'static str),
+    /// Page labels, viewer preferences or an open action PDF does not allow.
+    InvalidCatalog(&'static str),
     /// A link's area or point is not finite, or the area is empty.
     InvalidLink(&'static str),
     /// A page box (named) is not finite, is empty, or reaches past the page
@@ -160,7 +172,12 @@ impl fmt::Display for Error {
                 "a glyph run gives font {} more variation coordinates than it has axes",
                 font.index()
             ),
-            Error::InvalidLink(why) => f.write_str(why),
+            Error::InvalidLink(why)
+            | Error::InvalidDestination(why)
+            | Error::InvalidCatalog(why) => f.write_str(why),
+            Error::UnknownDestination(name) => {
+                write!(f, "there is no destination named {name:?}")
+            }
             Error::InvalidPageBox(name, why) => write!(f, "the {name} box {why}"),
             Error::MissingImage(image) => write!(f, "image {} was not added", image.index()),
             Error::FontMismatch { font, expected, .. } => match expected {
@@ -255,6 +272,12 @@ pub struct PdfWriter {
     images: BTreeMap<ImageRef, ImageEntry>,
     links: Vec<Link>,
     bookmarks: Vec<Bookmark>,
+    destinations: BTreeMap<String, Destination>,
+    page_labels: Vec<PageLabels>,
+    viewer_preferences: ViewerPreferences,
+    page_mode: Option<PageMode>,
+    page_layout: Option<PageLayout>,
+    open_action: Option<Target>,
     /// Page and form content, in the order they were written.
     streams: Vec<Content>,
     pages: Vec<PageRecord>,
@@ -362,6 +385,96 @@ impl PdfWriter {
     /// so bookmarks may name pages not added yet.
     pub fn set_bookmarks(&mut self, bookmarks: Vec<Bookmark>) {
         self.bookmarks = bookmarks;
+    }
+
+    /// Names a place in the document: `at` on page `page` (0-based, in that
+    /// page's scene units), or the whole page with `None`. Links, bookmarks
+    /// and the open action go to it with [`Target::Named`], and a web link
+    /// to the file does with `#name`. The page is checked when the document
+    /// is finished, so it may not be added yet. An empty name, or one
+    /// already used, is [`Error::InvalidDestination`].
+    pub fn add_named_destination(
+        &mut self,
+        name: impl Into<String>,
+        page: usize,
+        at: Option<Point>,
+    ) -> Result<()> {
+        let name = name.into();
+        if name.is_empty() {
+            return Err(Error::InvalidDestination("a destination needs a name"));
+        }
+        if self.destinations.contains_key(&name) {
+            return Err(Error::InvalidDestination(
+                "a destination of that name was already added",
+            ));
+        }
+        self.destinations.insert(name, Destination { page, at });
+        Ok(())
+    }
+
+    /// Sets how pages are numbered in viewers (`i`, `ii`, `1`, `A-1`), each
+    /// range running from its first page to the next range. Pages before the
+    /// first range are numbered from 1. Replaces any set before; ranges are
+    /// checked against the pages when the document is finished
+    /// ([`Error::InvalidPage`]). Two ranges at one page, or one numbered
+    /// from 0, is [`Error::InvalidCatalog`].
+    pub fn set_page_labels(&mut self, labels: Vec<PageLabels>) -> Result<()> {
+        if labels.iter().any(|r| r.first == 0) {
+            return Err(Error::InvalidCatalog(
+                "page labels are numbered from 1 or more",
+            ));
+        }
+        let mut starts: Vec<usize> = labels.iter().map(|r| r.start).collect();
+        starts.sort_unstable();
+        starts.dedup();
+        if starts.len() != labels.len() {
+            return Err(Error::InvalidCatalog(
+                "two page label ranges start at one page",
+            ));
+        }
+        self.page_labels = labels;
+        Ok(())
+    }
+
+    /// Sets how a viewer should present the document, such as showing its
+    /// title in the title bar. An `after_full_screen` of full screen or
+    /// attachments is [`Error::InvalidCatalog`].
+    pub fn set_viewer_preferences(&mut self, prefs: ViewerPreferences) -> Result<()> {
+        if matches!(
+            prefs.after_full_screen,
+            Some(PageMode::FullScreen | PageMode::Attachments)
+        ) {
+            return Err(Error::InvalidCatalog(
+                "not a page mode to show after full screen",
+            ));
+        }
+        self.viewer_preferences = prefs;
+        Ok(())
+    }
+
+    /// Sets what a viewer shows beside the page when the document opens,
+    /// such as its bookmarks.
+    pub fn set_page_mode(&mut self, mode: PageMode) {
+        self.page_mode = Some(mode);
+    }
+
+    /// Sets how a viewer lays pages out when the document opens.
+    pub fn set_page_layout(&mut self, layout: PageLayout) {
+        self.page_layout = Some(layout);
+    }
+
+    /// Sets the place the document opens at: a page, a point on one, or a
+    /// named destination, checked when the document is finished. A URI is
+    /// [`Error::InvalidCatalog`]: a document does not open a web page by
+    /// being opened.
+    pub fn set_open_action(&mut self, target: Target) -> Result<()> {
+        if matches!(target, Target::Uri(_)) {
+            return Err(Error::InvalidCatalog(
+                "the document opens at a place in itself, not a URI",
+            ));
+        }
+        self.open_action = Some(target);
+        Ok(())
     }
 
     /// How many pages have been added.
@@ -558,6 +671,11 @@ impl PdfWriter {
 
         // Links and bookmarks need the page objects, which exist only now.
         let spaces: Vec<PageSpace> = self.pages.iter().map(|p| p.space).collect();
+        let places = Places {
+            pages: &ids,
+            spaces: &spaces,
+            names: &self.destinations,
+        };
         let mut annots: Vec<Vec<Object>> = vec![Vec::new(); ids.len()];
         for link in &self.links {
             let (Some(&page), Some(space), Some(list)) = (
@@ -567,7 +685,7 @@ impl PdfWriter {
             ) else {
                 return Err(Error::InvalidPage(link.page));
             };
-            let target = links::resolve(&link.target, &ids, &spaces)?;
+            let target = links::resolve(&link.target, &places)?;
             let annot = links::annotation(page, space.rect(link.area), target);
             list.push(Object::Ref(doc.store_mut().add(Object::Dict(annot))?));
         }
@@ -582,8 +700,29 @@ impl PdfWriter {
             doc.store_mut().set(*id, Object::Dict(dict));
         }
         if !self.bookmarks.is_empty() {
-            let items = links::outline(&self.bookmarks, &ids, &spaces)?;
+            let items = links::outline(&self.bookmarks, &places)?;
             doc.set_outlines(&items)?;
+        }
+        if !self.destinations.is_empty() {
+            doc.add_named_destinations(links::destinations(&places)?)?;
+        }
+        if let Some(range) = self.page_labels.iter().find(|r| r.start >= ids.len()) {
+            return Err(Error::InvalidPage(range.start));
+        }
+        if !self.page_labels.is_empty() {
+            doc.set_page_labels(&self.page_labels)?;
+        }
+        if self.viewer_preferences != ViewerPreferences::default() {
+            doc.set_viewer_preferences(&self.viewer_preferences)?;
+        }
+        if self.page_mode.is_some() {
+            doc.set_page_mode(self.page_mode)?;
+        }
+        if self.page_layout.is_some() {
+            doc.set_page_layout(self.page_layout)?;
+        }
+        if let Some(target) = &self.open_action {
+            doc.set_open_action(Some(links::open_action(target, &places)?))?;
         }
         Ok(doc)
     }

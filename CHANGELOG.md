@@ -8,6 +8,19 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **otf-pdf-write, otf-pdf-doc:** How a document is numbered, addressed and
+  opened (D51), set on `PdfWriter` or on a `Document`: page labels
+  (`set_page_labels`), named destinations (`add_named_destination`, and
+  `Target::Named` for links, bookmarks and the open action), viewer
+  preferences, page mode, page layout, and an open action. `Document` reads
+  each back; `page_label_texts` gives every page's label. The writer
+  refuses, by name, a missing page or destination
+  (`Error::UnknownDestination`), a destination without a name or added
+  twice (`Error::InvalidDestination`), and labels, preferences or an open
+  action PDF does not allow (`Error::InvalidCatalog`). Checked with
+  poppler and qpdf; the writer fuzz target sets them.
+
 ## [0.5.0] - 2026-12-17
 
 ### Added

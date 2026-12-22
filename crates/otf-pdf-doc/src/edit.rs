@@ -50,7 +50,7 @@ pub struct AttachmentOptions {
     pub mod_date: Option<String>,
 }
 
-fn text(s: &str) -> Object {
+pub(crate) fn text(s: &str) -> Object {
     Object::String(PdfString::literal(encode_text_string(s)))
 }
 
@@ -61,7 +61,7 @@ impl Document {
     }
 
     /// Replaces the catalog with `catalog`, keeping its object number.
-    fn set_catalog(&mut self, catalog: Dict) -> Result<()> {
+    pub(crate) fn set_catalog(&mut self, catalog: Dict) -> Result<()> {
         match self.catalog_id() {
             Some(id) => self.store_mut().set(id, Object::Dict(catalog)),
             None => {
@@ -376,7 +376,7 @@ impl Document {
         Ok(out)
     }
 
-    fn remove_named_destinations(&mut self, dead: &HashSet<Vec<u8>>) -> Result<()> {
+    pub(crate) fn remove_named_destinations(&mut self, dead: &HashSet<Vec<u8>>) -> Result<()> {
         let mut catalog = self.catalog();
         if let Some(dests_obj) = catalog.get(b"Dests").cloned()
             && let Some(mut dests) = self.store().resolve_dict(&dests_obj)
@@ -407,7 +407,7 @@ impl Document {
 
     /// Returns `catalog` with `/Names /<tree>` replaced by a flat tree of
     /// `entries` (sorted by key), or removed when empty.
-    fn with_name_tree(
+    pub(crate) fn with_name_tree(
         &mut self,
         mut catalog: Dict,
         tree: &[u8],
