@@ -76,6 +76,7 @@ All edits go into a copy-on-write overlay; the original bytes are untouched.
 | `set_page_content(i, bytes)` | Replace a page's content stream (e.g. with `content::write_content` output) |
 | `append_pages_from(&other, Some(&[..]))`, `extract_pages(&[..])` | Merge from / split into documents (deep copy, shared objects once) |
 | `set_outlines(&[OutlineItem])` | Replace the bookmark tree |
+| `structure()`, `set_structure(&[StructureElement])` | Read, edit and replace the structure tree of a tagged document; `is_tagged`, `standard_role` |
 | `set_info(&Info)` | Write Info and a matching XMP packet |
 | `add_attachment(name, data, &AttachmentOptions)`, `remove_attachment(name)` | Embedded files |
 | `otf_pdf::sanitize(&mut doc, &SanitizeOptions)` → `SanitizeReport` | Every category: scripts, risky actions, attachments, XFA, multimedia, and per option comments, hidden annotations, metadata, thumbnails, links, navigation, Web Capture data, tagging, hidden layers and invisible text; profiles `BASIC`, `PRIVACY`, `STRICT`; save in full afterwards |

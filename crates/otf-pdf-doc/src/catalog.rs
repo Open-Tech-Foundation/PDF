@@ -28,7 +28,7 @@ macro_rules! name_enum {
                 match self { $(Self::$variant => $pdf,)+ }
             }
 
-            fn from_name(name: &[u8]) -> Option<Self> {
+            pub(crate) fn from_name(name: &[u8]) -> Option<Self> {
                 $(if name == $pdf.as_bytes() { return Some(Self::$variant); })+
                 None
             }

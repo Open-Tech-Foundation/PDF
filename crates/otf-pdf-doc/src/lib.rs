@@ -3,6 +3,7 @@
 //! edits, and full and incremental save.
 #![forbid(unsafe_code)]
 
+#[macro_use]
 mod catalog;
 mod document;
 mod edit;
@@ -11,6 +12,7 @@ mod pages;
 mod sanitize;
 mod save;
 mod store;
+mod structure;
 mod text;
 mod xmp;
 
@@ -21,4 +23,5 @@ pub use pages::{Page, Rect};
 pub use sanitize::{SanitizeOptions, SanitizeReport};
 pub use save::{Encryption, SaveMode, SaveOptions};
 pub use store::Store;
+pub use structure::{StructureElement, StructureNode, TableScope};
 pub use text::{decode_text_string, encode_text_string, pdf_doc_char};

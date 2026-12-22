@@ -306,3 +306,12 @@ The catalog's entries for numbering, addressing and opening a document were miss
 - **Reading is lenient:** an unknown name or a wrong type is as if absent. A label's number is written in digits past 9 999 in Roman numerals or 100 letters, so a hostile start value cannot ask for millions of characters.
 - **Viewer preferences** at their default are not written, and entries `ViewerPreferences` does not cover are kept.
 - Checked by reading back, `pdfinfo -dests`, `qpdf --check`, and poppler-glib (labels, page mode and layout, print scaling, duplex, finding a destination). poppler-glib does not report the other preferences, so those are checked by our reader only.
+
+## D52: The structure tree as a tree of values
+Tagged PDF (Phase 7) needs the logical structure read, edited and written. `Document::structure` and `set_structure` treat it as `outlines` and `set_outlines` treat bookmarks: a tree of plain values read whole and written whole, so nothing that indexes it can fall out of step.
+- **One writer.** The parent tree, the ID tree, `/MarkInfo` and the `/StructParent(s)` keys are derived from the tree in `set_structure` alone. `PdfWriter` builds the same `StructureElement`s and calls it, so created and edited files are tagged by the same code.
+- **Editing keeps what it does not know.** An element keeps its object, so a bookmark's `/SE` still finds it. Entries without a field stay in `extra`; other attributes stay beside the table ones that have fields. The root's `/RoleMap` and `/ClassMap` stay, as do owners' keys in the parent tree, so untouched pages are not rewritten.
+- **Reading is lenient, writing is not.** A cycle or an element met twice is read once, and wrong types are skipped. Two elements with one `/ID`, an element without a role, and an annotation in two elements are refused. An empty `/ID`, which real files carry, is kept and not indexed.
+- **Limits:** nesting by `max_depth`, count by `max_objects`, and an `/MCID` over 2²⁰ is refused when writing, as the parent tree's arrays are as long as the highest one.
+- Page edits do not touch the tree: elements of a deleted page stay until the caller edits them out.
+- Checked on the external corpus (`corpus/baseline/structure.txt`): all 3,842 files read, and each tree is the same after being written back, but for one test file whose fault is a repeated ID.

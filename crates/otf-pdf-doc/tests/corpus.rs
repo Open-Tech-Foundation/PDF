@@ -124,3 +124,62 @@ fn external_corpus_round_trip() {
         !matches!(doc.save(&options), Ok(out) if !out.starts_with(bytes))
     });
 }
+
+/// A structure tree's shape: roles, names, texts and content, object ids
+/// aside.
+fn shape(nodes: &[otf_pdf_doc::StructureNode], out: &mut Vec<String>) {
+    use otf_pdf_doc::StructureNode;
+    for node in nodes {
+        match node {
+            StructureNode::Element(e) => {
+                out.push(format!(
+                    "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                    e.role, e.name, e.alt, e.actual_text, e.lang, e.scope, e.row_span, e.col_span
+                ));
+                shape(&e.children, out);
+                out.push("end".into());
+            }
+            other => out.push(format!("{other:?}")),
+        }
+    }
+}
+
+/// Every file's structure tree reads, and one that can be written back (its
+/// elements have roles and unique names) reads the same afterwards.
+#[test]
+fn external_corpus_structure() {
+    use otf_pdf_doc::StructureNode;
+    let passwords = passwords();
+    against_baseline("structure", |key, bytes| {
+        let options = OpenOptions {
+            password: passwords
+                .get(key)
+                .map(|p| p.as_bytes().to_vec())
+                .unwrap_or_default(),
+            ..OpenOptions::default()
+        };
+        // Files that do not open are the `pages` baseline's.
+        let Ok(mut doc) = Document::open(bytes.to_vec(), options) else {
+            return true;
+        };
+        let Ok(tree) = doc.structure() else {
+            return false;
+        };
+        if tree.is_empty() {
+            return true;
+        }
+        if doc.set_structure(&tree).is_err() {
+            return false;
+        }
+        let Ok(again) = doc.structure() else {
+            return false;
+        };
+        let flat = |tree: Vec<_>| {
+            let nodes: Vec<StructureNode> = tree.into_iter().map(StructureNode::Element).collect();
+            let mut out = Vec::new();
+            shape(&nodes, &mut out);
+            out
+        };
+        flat(tree) == flat(again)
+    });
+}

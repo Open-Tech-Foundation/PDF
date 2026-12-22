@@ -1,0 +1,3 @@
+# Known structure failures in the external corpus. May only shrink.
+# Regenerate: OTF_PDF_UPDATE_BASELINE=1 cargo test --test corpus
+external/verapdf/PDF_UA-1/7.9 Notes and references/7.9-t02-fail-a.pdf

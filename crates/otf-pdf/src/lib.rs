@@ -28,7 +28,8 @@
 pub use otf_pdf_doc::{
     Attachment, AttachmentOptions, Document, Duplex, Encryption, Info, LabelStyle, OutlineItem,
     Page, PageLabels, PageLayout, PageMode, Rect, SanitizeOptions, SanitizeReport, SaveMode,
-    SaveOptions, Store, ViewerPreferences, decode_text_string, encode_text_string,
+    SaveOptions, Store, StructureElement, StructureNode, TableScope, ViewerPreferences,
+    decode_text_string, encode_text_string,
 };
 pub use otf_pdf_font::FontCache;
 pub use otf_pdf_text::{PageText, TextChar, TextExtractor, TextLine, Word};

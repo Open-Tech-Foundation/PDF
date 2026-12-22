@@ -9,6 +9,16 @@ versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **otf-pdf-doc:** The structure tree of tagged documents (D52).
+  `Document::structure` reads it as a tree of `StructureElement`: role,
+  name, title, alternate and actual text, language, table scope and spans,
+  and the content each holds (`StructureNode`), on pages, in forms and
+  annotations. `set_structure` writes a tree, new or edited, with its parent
+  tree, ID tree, `/MarkInfo` and `/StructParent(s)` keys, keeping elements'
+  objects and the entries it has no field for. `is_tagged` and
+  `standard_role` (through `/RoleMap`) read the rest. Every file of the
+  external corpus reads, and all but one, which repeats an ID on purpose,
+  read the same after being written back.
 - **otf-pdf-write, otf-pdf-doc:** How a document is numbered, addressed and
   opened (D51), set on `PdfWriter` or on a `Document`: page labels
   (`set_page_labels`), named destinations (`add_named_destination`, and
