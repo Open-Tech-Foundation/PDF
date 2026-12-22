@@ -78,7 +78,7 @@ Also watched, not in the table:
 | Print boxes (trim, bleed) | ✅ checked nesting | ⚠️ by hand | — | ❔ | ❔ | ❔ |
 | Tagged PDF | ✅ structure tree from scene tags; read and edit | ❌ | — | ✅ rich tag tree | ❌ says so | ✅ |
 | PDF/A output | ❌ Phase 7 | ❌ | — | ✅ A-1 to A-4, checked at `finish` | ⚠️ A-1b, A-2b and X-1a identification and preflight | ✅ conversion |
-| PDF/UA output | ❌ Phase 7 | ❌ | — | ✅ UA-1 | ❌ | ⚠️ validation |
+| PDF/UA output | ✅ UA-1, checked at `finish` and with veraPDF | ❌ | — | ✅ UA-1 | ❌ | ⚠️ validation |
 | HTML or layout engine | — a separate project (planned) | ❌ | — | ❌ | ⚠️ basic HTML/CSS | ⚠️ HTML/CSS |
 | No I/O or clock (embeddable) | ✅ | ⚠️ date features read the clock | ✅ | ✅ | ❔ | ❔ |
 
@@ -112,7 +112,6 @@ Also watched, not in the table:
 
 | Gap | Who has it | Our plan |
 |---|---|---|
-| Tagged PDF, PDF/UA | krilla, pdf_oxide | Phase 7: build the structure tree from 2D-Engine's content tags |
 | PDF/A output (and Factur-X e-invoices on it) | krilla, pdf_oxide, printpdf (partly); pdfluent (commercial) | Phase 7 |
 | Form filling and flattening | pdf_oxide, pdfium-render | Phase 4 |
 | Signing and verification | pdf_oxide, pdfluent (commercial); oxidize-pdf verifies | Phase 5 |

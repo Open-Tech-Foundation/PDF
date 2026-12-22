@@ -8,8 +8,9 @@
 use crate::document::Info;
 
 /// An XMP packet holding the Info fields, plus the PDF/A and PDF/UA
-/// identification found in `previous`.
-pub fn packet(info: &Info, previous: Option<&[u8]>) -> String {
+/// identification found in `previous`; `ua` replaces the PDF/UA one, with
+/// `Some(None)` leaving it out.
+pub fn packet(info: &Info, previous: Option<&[u8]>, ua: Option<Option<u32>>) -> String {
     let previous = previous.map(String::from_utf8_lossy).unwrap_or_default();
     let mut props = String::new();
     let mut add = |line: String| {
@@ -66,7 +67,13 @@ pub fn packet(info: &Info, previous: Option<&[u8]>) -> String {
     ] {
         let mut found = false;
         for key in keys {
-            if let Some(v) = property(&previous, prefix, key) {
+            let value = match ua {
+                Some(part) if prefix == "pdfuaid" => {
+                    part.filter(|_| *key == "part").map(|p| p.to_string())
+                }
+                _ => property(&previous, prefix, key),
+            };
+            if let Some(v) = value {
                 add(format!("<{prefix}:{key}>{}</{prefix}:{key}>", escape(&v)));
                 found = true;
             }
@@ -88,6 +95,14 @@ pub fn packet(info: &Info, previous: Option<&[u8]>) -> String {
 </x:xmpmeta>\n\
 <?xpacket end=\"w\"?>"
     )
+}
+
+/// The part of ISO 14289 (PDF/UA) `packet` claims.
+pub fn ua_part(packet: &[u8]) -> Option<u32> {
+    property(&String::from_utf8_lossy(packet), "pdfuaid", "part")?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// A simple property's value, written as an element or an attribute.
@@ -191,7 +206,7 @@ mod tests {
             ..Info::default()
         };
         let previous = br#"<rdf:Description pdfaid:part="2" pdfaid:conformance='B'><pdfuaid:part>1</pdfuaid:part></rdf:Description>"#;
-        let xmp = packet(&info, Some(previous));
+        let xmp = packet(&info, Some(previous), None);
         assert!(xmp.contains("<rdf:li xml:lang=\"x-default\">A &amp; &lt;B&gt;</rdf:li>"));
         assert!(xmp.contains("<dc:creator><rdf:Seq><rdf:li>Ann</rdf:li>"));
         assert!(xmp.contains("<xmp:ModifyDate>2026-01-01</xmp:ModifyDate>"));
@@ -200,7 +215,13 @@ mod tests {
         assert!(xmp.contains("<pdfuaid:part>1</pdfuaid:part>"));
         assert!(xmp.contains("xmlns:pdfaid="));
         assert!(!xmp.contains("Producer"));
-        let plain = packet(&Info::default(), None);
+        assert_eq!(ua_part(xmp.as_bytes()), Some(1));
+        let two = packet(&info, Some(previous), Some(Some(2)));
+        assert_eq!(ua_part(two.as_bytes()), Some(2));
+        assert!(two.contains("<pdfaid:part>2</pdfaid:part>"));
+        let none = packet(&info, Some(previous), Some(None));
+        assert!(!none.contains("pdfuaid"));
+        let plain = packet(&Info::default(), None, None);
         assert!(!plain.contains("pdfaid"));
         assert!(plain.starts_with("<?xpacket begin="));
     }

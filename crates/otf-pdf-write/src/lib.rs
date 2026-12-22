@@ -32,12 +32,13 @@
 //! (D40). Links and bookmarks are added with [`PdfWriter::add_link`] and
 //! [`PdfWriter::set_bookmarks`] (D41); page boxes for print with
 //! [`PdfWriter::set_page_boxes`] (D46). Page labels, named destinations and
-//! how the document opens are set on the writer too (D51). Box shadows are images of their
+//! how the document opens are set on the writer too (D51). Content tags make
+//! a tagged PDF (D53), to PDF/UA-1 with [`PdfWriter::set_ua_profile`] (D54). Box shadows are images of their
 //! density used as soft masks, at [`PdfWriter::set_shadow_resolution`]
 //! (D49). Variable fonts are drawn at each
-//! run's position and CFF2 fonts embedded as CFF (D42). Document info is set
-//! on the finished [`Document`] with `set_info`, and its language (the
-//! catalog's `/Lang`) with `set_lang`. What this version cannot
+//! run's position and CFF2 fonts embedded as CFF (D42). Document info
+//! and language are set with [`PdfWriter::set_info`] and
+//! [`PdfWriter::set_lang`], or on the finished [`Document`]. What this version cannot
 //! write, such as image paints on strokes, is refused with
 //! [`Error::Unsupported`] rather than drawn wrong.
 
@@ -51,6 +52,7 @@ mod page;
 mod resources;
 mod shadow;
 mod tags;
+mod ua;
 
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
@@ -75,7 +77,10 @@ use crate::shadow::ShadowOptions;
 pub use crate::shadow::{DEFAULT_MAX_MASK_PIXELS, DEFAULT_SHADOW_RESOLUTION};
 pub use crate::tags::TagAttributes;
 use crate::tags::{Marks, Tags};
+pub use crate::ua::{UaProfile, Violation};
 
+/// The document's title, author and the like, for [`PdfWriter::set_info`].
+pub use otf_pdf_doc::Info;
 /// Which cells a table header heads, for [`TagAttributes`].
 pub use otf_pdf_doc::TableScope;
 /// How the document is numbered and opened, for [`PdfWriter`]'s catalog
@@ -166,6 +171,10 @@ pub enum Error {
     /// A link or attributes name a content tag ID no scene has given an
     /// element.
     UnknownTag(String),
+    /// The document does not meet the profile set with
+    /// [`PdfWriter::set_ua_profile`]: everything found, each naming its
+    /// element.
+    NotAccessible(UaProfile, Vec<Violation>),
     /// The scene uses something this version cannot write yet.
     Unsupported(&'static str),
 }
@@ -213,6 +222,16 @@ impl fmt::Display for Error {
             }
             Error::InvalidTag { element, why } => write!(f, "{element} {why}"),
             Error::UnknownTag(id) => write!(f, "no element has the tag ID {id:?}"),
+            Error::NotAccessible(profile, violations) => {
+                write!(f, "not {profile}: ")?;
+                for (i, v) in violations.iter().enumerate() {
+                    if i > 0 {
+                        f.write_str("; ")?;
+                    }
+                    write!(f, "{v}")?;
+                }
+                Ok(())
+            }
             Error::Unsupported(what) => write!(f, "not supported yet: {what}"),
         }
     }
@@ -305,6 +324,11 @@ pub struct PdfWriter {
     resources: Resources,
     shadows: ShadowOptions,
     tags: Tags,
+    info: Option<Info>,
+    lang: Option<String>,
+    ua: Option<UaProfile>,
+    /// Glyphs without text, noted where `ua` wants every one to have it.
+    glyphs: Vec<(String, &'static str)>,
 }
 
 impl PdfWriter {
@@ -548,6 +572,52 @@ impl PdfWriter {
         Ok(())
     }
 
+    /// Sets the document's title, author and the like, written as
+    /// [`Document::set_info`] does, with matching XMP metadata.
+    pub fn set_info(&mut self, info: Info) {
+        self.info = Some(info);
+    }
+
+    /// Sets the document's language, a BCP 47 tag such as `en-GB` or `ta`.
+    /// Content in another gives its own on its content tag. A tag that is
+    /// empty or not well formed is [`Error::InvalidCatalog`].
+    pub fn set_lang(&mut self, lang: impl Into<String>) -> Result<()> {
+        let lang = lang.into();
+        if !otf_pdf_doc::is_language_tag(&lang) {
+            return Err(Error::InvalidCatalog("the language is not a BCP 47 tag"));
+        }
+        self.lang = Some(lang);
+        Ok(())
+    }
+
+    /// Writes the document to `profile`, PDF/UA-1, and says so in its XMP
+    /// metadata. Set it before adding pages, or it is
+    /// [`Error::InvalidCatalog`]: it changes how text is written.
+    ///
+    /// [`finish`](Self::finish) then checks the profile's rules, and what
+    /// breaks one is [`Error::NotAccessible`], listing every violation with
+    /// its element; nothing is put right silently. The document needs a
+    /// title ([`set_info`](Self::set_info)) that viewers show
+    /// (`ViewerPreferences::display_doc_title`), a language
+    /// ([`set_lang`](Self::set_lang)), alternate text on figures and
+    /// formulas, headings in order, tables with header cells that have a
+    /// scope, links tied to their text
+    /// ([`add_tagged_link`](Self::add_tagged_link)), and source text for
+    /// every glyph.
+    ///
+    /// Software can check only this much. Whether alternate text says what
+    /// a figure shows, or the order drawn is the order to read, takes a
+    /// person.
+    pub fn set_ua_profile(&mut self, profile: UaProfile) -> Result<()> {
+        if !self.pages.is_empty() {
+            return Err(Error::InvalidCatalog(
+                "a PDF/UA profile is set before pages are added",
+            ));
+        }
+        self.ua = Some(profile);
+        Ok(())
+    }
+
     /// How many pages have been added.
     pub fn page_count(&self) -> usize {
         self.pages.len()
@@ -589,17 +659,19 @@ impl PdfWriter {
         shadow::check(resolved, scale, &self.shadows)?;
         let page = self.pages.len();
         self.tags.check(resolved, page)?;
-        let marked = tags::is_tagged(resolved);
+        let ua = self.ua.is_some();
+        let marked = ua || tags::is_tagged(resolved);
         let mut writer = page::PageWriter::new(
             &mut self.fonts,
             &mut self.images,
             &mut self.streams,
             &mut self.resources,
             self.shadows,
-            Marks::new(marked),
+            Marks::new(marked, ua, page),
         );
         let (content, srgb_group) = writer.write(resolved, scale, width, height)?;
-        let marks = writer.into_marks();
+        let mut marks = writer.into_marks();
+        self.glyphs.append(&mut marks.glyphs);
         self.tags.merge(page, marks);
         self.pages.push(PageRecord {
             content,
@@ -620,6 +692,22 @@ impl PdfWriter {
         for (index, link) in self.links.iter().enumerate() {
             if tagged || link.tag.is_some() {
                 self.tags.add_link(index, link.page, link.tag.as_deref())?;
+            }
+        }
+
+        if let Some(profile) = self.ua {
+            let violations = ua::check(
+                profile,
+                &ua::Audit {
+                    tags: &self.tags,
+                    info: self.info.as_ref(),
+                    lang: self.lang.as_deref(),
+                    viewer: &self.viewer_preferences,
+                    glyphs: &self.glyphs,
+                },
+            );
+            if !violations.is_empty() {
+                return Err(Error::NotAccessible(profile, violations));
             }
         }
 
@@ -843,6 +931,15 @@ impl PdfWriter {
         }
         if let Some(target) = &self.open_action {
             doc.set_open_action(Some(links::open_action(target, &places)?))?;
+        }
+        if let Some(info) = &self.info {
+            doc.set_info(info)?;
+        }
+        if self.lang.is_some() {
+            doc.set_lang(self.lang.as_deref())?;
+        }
+        if let Some(profile) = self.ua {
+            doc.set_pdfua_part(Some(profile.part()))?;
         }
         Ok(doc)
     }

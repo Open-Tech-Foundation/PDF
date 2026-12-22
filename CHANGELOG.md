@@ -9,6 +9,20 @@ versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **otf-pdf-write:** PDF/UA-1 output (D54). `PdfWriter::set_ua_profile`
+  writes a document to the profile and says so in its XMP metadata.
+  `finish` checks the rules: a title shown in the window, a language, tagged
+  content, alternate text on figures and formulas, heading order, table
+  structure with header cells and their scope, IDs on notes, links tied to
+  their text, and text for every glyph. What breaks one is
+  `Error::NotAccessible`, listing every `Violation` with its clause and
+  element; nothing is put right silently. `set_info` and `set_lang` set the
+  title and language on the writer, as the rules need them. `tsr verapdf`,
+  a new CI job, has veraPDF check a tagged Tamil and English sample, with no
+  failures, and refuse a control.
+- **otf-pdf-doc:** `Document::pdfua_part` and `set_pdfua_part` read and set
+  the PDF/UA identification in the XMP metadata. `is_language_tag` checks a
+  BCP 47 tag.
 - **otf-pdf-write:** Tagged PDF from the scenes' content tags (2D-Engine
   D-65, D53). A document whose scenes have tags with roles gets a structure
   tree, `/MarkInfo` and marked content with MCIDs, in forms too; everything

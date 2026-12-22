@@ -623,7 +623,11 @@ impl<'w> PageWriter<'w> {
         let Some(font) = self.fonts.get_mut(face) else {
             return Err(Error::MissingFont(handle));
         };
-        let segments = plan_text(font, &ids, run);
+        let every_glyph = self.marks.every_glyph;
+        let (segments, problem) = plan_text(font, &ids, run, every_glyph);
+        if let Some(problem) = problem.filter(|_| every_glyph) {
+            self.marks.glyph_problem(problem);
+        }
         let skew = f64::from(options.synthetic_skew);
         for segment in segments {
             if let Some(text) = &segment.actual {
@@ -691,7 +695,19 @@ impl Segment {
 /// logical order by extractors' bidi reordering. A run whose text has no
 /// clusters, or whose clusters neither rise nor fall, is wrapped in
 /// `/ActualText` whole.
-fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<Segment> {
+///
+/// With `every_glyph` (D54), every mark is wrapped and every glyph under an
+/// `/ActualText` gets a stand-in for `ToUnicode`. Also returns what leaves
+/// a glyph without text even so.
+fn plan_text(
+    font: &mut FontEntry,
+    ids: &[u16],
+    run: &GlyphRunView<'_>,
+    every_glyph: bool,
+) -> (Vec<Segment>, Option<&'static str>) {
+    let mut problem = ids
+        .contains(&0)
+        .then_some("draws .notdef, a character its font does not have");
     let all = |actual: Option<String>| {
         vec![Segment {
             glyphs: (0..ids.len()).collect(),
@@ -702,17 +718,26 @@ fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<S
         for id in ids {
             font.use_glyph(*id, None);
         }
-        return all(None);
+        return (
+            all(None),
+            problem.or(Some("has glyphs drawn without their source text")),
+        );
     };
     let text = source.text;
     let clusters = source.clusters;
     let increasing = clusters.windows(2).all(|w| w.first() <= w.get(1));
     let decreasing = clusters.windows(2).all(|w| w.first() >= w.get(1));
     if clusters.len() != ids.len() || !(increasing || decreasing) {
-        for id in ids {
+        for (i, id) in ids.iter().enumerate() {
             font.use_glyph(*id, None);
+            if every_glyph {
+                font.stand_in(*id, (i == 0).then_some(text));
+            }
         }
-        return all((!text.is_empty()).then(|| text.to_owned()));
+        if text.is_empty() {
+            problem = problem.or(Some("has glyphs that stand for no text"));
+        }
+        return (all((!text.is_empty()).then(|| text.to_owned())), problem);
     }
 
     // A cluster's text runs to the next cluster in logical order.
@@ -740,6 +765,14 @@ fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<S
         }
         for i in &marks {
             font.use_glyph(id_of(i), None);
+            if every_glyph {
+                font.stand_in(id_of(i), None);
+            }
+        }
+        if cluster.is_empty() {
+            problem = problem.or(Some("has glyphs that stand for no text"));
+        } else if cluster.contains(['\0', '\u{feff}', '\u{fffe}']) {
+            problem = problem.or(Some("has a glyph for a character that is not text"));
         }
         let actual = match bases.as_slice() {
             _ if cluster.is_empty() => None,
@@ -747,7 +780,10 @@ fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<S
             [base] if font.text_of(id_of(base)) == Some(cluster) => None,
             _ => Some(cluster.to_owned()),
         };
-        for i in &bases {
+        for (n, i) in bases.iter().enumerate() {
+            if every_glyph && actual.is_some() {
+                font.stand_in(id_of(i), (n == 0).then_some(cluster));
+            }
             let text = (actual.is_none() && !cluster.is_empty()).then_some(cluster);
             font.use_glyph(id_of(i), text);
         }
@@ -757,12 +793,12 @@ fn plan_text(font: &mut FontEntry, ids: &[u16], run: &GlyphRunView<'_>) -> Vec<S
         // it stands for none, its text being in its base's.
         let (encoded, plain): (Vec<usize>, Vec<usize>) = marks
             .into_iter()
-            .partition(|i| !cluster.is_empty() && font.is_encoded(id_of(i)));
+            .partition(|i| !cluster.is_empty() && (every_glyph || font.is_encoded(id_of(i))));
         Segment::push(&mut segments, encoded, Some(String::new()));
         Segment::push(&mut segments, plain, None);
         start = end;
     }
-    segments
+    (segments, problem)
 }
 
 /// Shows glyphs `indices` of a run: a text matrix at the first glyph, then a

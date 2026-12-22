@@ -224,7 +224,11 @@ pub(crate) enum Drawing {
 
 #[derive(Debug)]
 enum Open {
-    Element { role: String, grouping: bool },
+    Element {
+        role: String,
+        id: Option<String>,
+        grouping: bool,
+    },
     Artifact,
     Transparent,
 }
@@ -242,13 +246,39 @@ pub(crate) struct Marks {
     open: Option<bool>,
     /// The writer's stream index of each stream of the page.
     pub streams: Vec<usize>,
+    /// The page's index, for naming its elements.
+    page: usize,
+    /// Whether every glyph must have its text (D54), and where one does
+    /// not.
+    pub every_glyph: bool,
+    pub glyphs: Vec<(String, &'static str)>,
 }
 
 impl Marks {
-    pub fn new(active: bool) -> Marks {
+    pub fn new(active: bool, every_glyph: bool, page: usize) -> Marks {
         Marks {
             active,
+            every_glyph,
+            page,
             ..Marks::default()
+        }
+    }
+
+    /// Notes that a glyph of the innermost element has no usable text.
+    pub fn glyph_problem(&mut self, problem: &'static str) {
+        let element = self
+            .stack
+            .iter()
+            .rev()
+            .find_map(|o| match o {
+                Open::Element { role, id, .. } => Some(describe(role, id.as_deref(), self.page)),
+                Open::Artifact => Some(describe("an artifact", None, self.page)),
+                Open::Transparent => None,
+            })
+            .unwrap_or_else(|| describe("untagged text", None, self.page));
+        let found = (element, problem);
+        if !self.glyphs.contains(&found) {
+            self.glyphs.push(found);
         }
     }
 
@@ -285,6 +315,7 @@ impl Marks {
                 Open::Element {
                     grouping: is_grouping(role),
                     role: role.to_owned(),
+                    id: id.filter(|i| !i.is_empty()).map(str::to_owned),
                 }
             }
         };
@@ -313,7 +344,9 @@ impl Marks {
             .rev()
             .find(|o| !matches!(o, Open::Transparent));
         let role = match owner {
-            Some(Open::Element { grouping, role }) if !(*grouping && drawing == Drawing::Shape) => {
+            Some(Open::Element { grouping, role, .. })
+                if !(*grouping && drawing == Drawing::Shape) =>
+            {
                 Some(role)
             }
             _ => None,

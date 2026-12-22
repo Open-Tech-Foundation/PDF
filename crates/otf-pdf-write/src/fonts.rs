@@ -6,7 +6,7 @@
 //! A font drawn at a variable-font position is its own face, embedded as a
 //! static instance at that position (D42).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
@@ -135,9 +135,12 @@ pub(crate) struct FontEntry {
     /// The glyphs drawn, with the text each stands for where known.
     pub glyphs: GlyphSet,
     used: bool,
-    /// The glyphs the font's cmap maps a character to, built when first
-    /// asked.
-    encoded: OnceLock<HashSet<u32>>,
+    /// The glyphs the font's cmap maps a character to, with the first such
+    /// character, built when first asked.
+    encoded: OnceLock<HashMap<u32, char>>,
+    /// What `ToUnicode` gives glyphs whose text is in `/ActualText` alone,
+    /// where a profile wants every glyph mapped (D54).
+    stand_ins: BTreeMap<u16, String>,
 }
 
 impl FontEntry {
@@ -152,6 +155,7 @@ impl FontEntry {
             glyphs: GlyphSet::new(),
             used: false,
             encoded: OnceLock::new(),
+            stand_ins: BTreeMap::new(),
         }
     }
 
@@ -159,9 +163,38 @@ impl FontEntry {
     /// fall back to the embedded font's cmap for a glyph `ToUnicode` does
     /// not cover, so such a glyph has text unless it is given none.
     pub fn is_encoded(&self, glyph: u16) -> bool {
+        self.character(glyph).is_some()
+    }
+
+    /// The first character the font's cmap maps to `glyph`.
+    fn character(&self, glyph: u16) -> Option<char> {
         self.encoded
-            .get_or_init(|| self.font.chars().map(|(_, g)| g.0).collect())
-            .contains(&u32::from(glyph))
+            .get_or_init(|| {
+                let mut map = HashMap::new();
+                for (c, g) in self.font.chars() {
+                    map.entry(g.0).or_insert(c);
+                }
+                map
+            })
+            .get(&u32::from(glyph))
+            .copied()
+    }
+
+    /// Gives `glyph`, drawn under `/ActualText`, a `ToUnicode` entry for
+    /// readers that want one of every glyph: the character the font has it
+    /// for, or else `text`, or for a part of a cluster that stands for
+    /// nothing alone, a zero-width space. Text it has on its own comes
+    /// first.
+    pub fn stand_in(&mut self, glyph: u16, text: Option<&str>) {
+        if self.stand_ins.contains_key(&glyph) {
+            return;
+        }
+        let private = |c: &char| matches!(u32::from(*c), 0xE000..=0xF8FF | 0xF0000..);
+        let text = match self.character(glyph).filter(|c| !private(c)) {
+            Some(c) => c.to_string(),
+            None => text.unwrap_or("\u{200b}").to_owned(),
+        };
+        self.stand_ins.insert(glyph, text);
     }
 
     /// Whether no glyph of this face has been drawn.
@@ -360,9 +393,19 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
     }
     let cid = store.add(Object::Dict(cid))?;
 
+    let mut texts: BTreeMap<u16, &str> = sub
+        .to_unicode()
+        .filter(|(_, t)| !t.is_empty())
+        .filter_map(|(g, t)| Some((code(g)?, t)))
+        .collect();
+    for (old, text) in &entry.stand_ins {
+        if let Some(c) = codes.get(old) {
+            texts.entry(*c).or_insert(text);
+        }
+    }
     let to_unicode = store.add(Object::Stream(Stream {
         dict: Dict::new(),
-        raw: to_unicode_cmap(sub.to_unicode().filter_map(|(g, t)| Some((code(g)?, t))))
+        raw: to_unicode_cmap(texts.iter().map(|(c, t)| (*c, *t)))
             .into_bytes()
             .into(),
     }))?;

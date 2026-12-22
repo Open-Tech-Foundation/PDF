@@ -564,8 +564,32 @@ impl Document {
                 self.store_mut().set_trailer_entry("Info", Object::Ref(id));
             }
         }
+        self.write_xmp(info, None)
+    }
+
+    /// The part of ISO 14289 (PDF/UA) the document's XMP metadata claims
+    /// it conforms to: 1 for PDF/UA-1.
+    pub fn pdfua_part(&self) -> Option<u32> {
+        xmp::ua_part(&self.xmp_metadata().ok()??)
+    }
+
+    /// Claims conformance with `part` of ISO 14289 (PDF/UA) in the XMP
+    /// metadata, or withdraws the claim with `None`. It is a claim: nothing
+    /// is checked here. `PdfWriter::set_ua_profile` in `otf-pdf-write`
+    /// checks what it writes.
+    ///
+    /// The packet is rewritten from [`info`](Self::info), as
+    /// [`set_info`](Self::set_info) does (D23).
+    pub fn set_pdfua_part(&mut self, part: Option<u32>) -> Result<()> {
+        let info = self.info();
+        self.write_xmp(&info, Some(part))
+    }
+
+    /// Writes the XMP packet for `info`, keeping the conformance claims of
+    /// the one it replaces but for PDF/UA's when `ua` gives it.
+    fn write_xmp(&mut self, info: &Info, ua: Option<Option<u32>>) -> Result<()> {
         let previous = self.xmp_metadata()?;
-        let packet = xmp::packet(info, previous.as_deref());
+        let packet = xmp::packet(info, previous.as_deref(), ua);
         let mut meta = Dict::new();
         meta.insert("Type", Name::from("Metadata"));
         meta.insert("Subtype", Name::from("XML"));

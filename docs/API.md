@@ -206,6 +206,34 @@ On any `Document`, `page_label_texts` gives each page's label, and
 edit an existing file. Labels go by page index, so set them after adding,
 removing or reordering pages.
 
+Content tags make a tagged PDF: a structure tree for screen readers, in the
+order drawn. Tags name standard roles; everything untagged is an artifact.
+A tag's ID joins what it names over pages, and lets the writer say more:
+
+```rust
+use otf_pdf::write::{TableScope, TagAttributes, UaProfile, scene::ContentTag};
+use otf_pdf::write::Info;
+
+let mut writer = PdfWriter::new();
+writer.set_ua_profile(UaProfile::Ua1)?; // optional: PDF/UA-1, before any page
+writer.set_info(Info { title: Some("Report".into()), ..Info::default() });
+writer.set_lang("en-GB")?;
+
+// While drawing the scene:
+b.push_tag(&ContentTag { id: Some("year"), ..ContentTag::role("TH") })?;
+// ... the cell's text ...
+b.pop_tag()?;
+
+// Once the page is added:
+writer.set_tag_attributes("year", TagAttributes::new().scope(TableScope::Column));
+writer.add_tagged_link(0, area, Target::uri("https://example.com"), "site")?;
+```
+
+With the profile, `finish` refuses a document that does not meet it
+(`Error::NotAccessible`), listing every violation with its element, such as
+`Figure "chart" on page 2 has no alternate text (7.3)`. On any `Document`,
+`structure` reads the tree and `set_structure` writes it back edited.
+
 For print, give a page its trim and bleed (and crop or art) boxes, also in
 scene units. Here an A4 piece has 3 mm of bleed on a 216 × 303 mm page:
 

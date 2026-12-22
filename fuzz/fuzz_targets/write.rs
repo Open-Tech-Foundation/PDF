@@ -16,8 +16,8 @@ use otf_pdf_write::scene::{
     StrokeStyle,
 };
 use otf_pdf_write::{
-    Bookmark, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfWriter, TableScope,
-    TagAttributes, Target,
+    Bookmark, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfWriter, TableScope,
+    TagAttributes, Target, UaProfile, ViewerPreferences,
 };
 
 /// Reads the input front to back; past its end, zeros.
@@ -274,6 +274,20 @@ fuzz_target!(|data: &[u8]| {
     // reached, at any resolution, an invalid one refused.
     w.set_max_mask_pixels(u64::from(b.u16()) * 4);
     let _ = w.set_shadow_resolution(b.f64());
+    // Sometimes to PDF/UA-1, with what it wants of the document, so that
+    // what is left to refuse is the tags' and the text's.
+    let ua = b.u8() % 4 == 0;
+    if ua {
+        w.set_ua_profile(UaProfile::Ua1).expect("no page yet");
+        w.set_info(Info {
+            title: Some("t".into()),
+            ..Info::default()
+        });
+        w.set_lang("ta").expect("a language");
+        let mut prefs = ViewerPreferences::default();
+        prefs.display_doc_title = true;
+        w.set_viewer_preferences(prefs).expect("preferences");
+    }
     let font = otf_fonts_core::Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).ok();
     let given = font
         .as_ref()
@@ -367,6 +381,7 @@ fuzz_target!(|data: &[u8]| {
             pages
         );
         reopened.named_destinations().expect("and destinations");
+        assert_eq!(reopened.pdfua_part(), ua.then_some(1));
         // A tagged document is one tree, and writing it back changes nothing.
         let tree = reopened.structure().expect("and structure");
         assert_eq!(reopened.is_tagged(), tree.len() == 1);
