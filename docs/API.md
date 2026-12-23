@@ -145,7 +145,12 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Fills, strokes (widths, joins, caps, dashes), curves | Path operators, curves kept as curves |
 | RGB (wide gamut converted to sRGB), CMYK, spot colours | `DeviceRGB`/`DeviceGray`, `DeviceCMYK`, `Separation` |
 | Alpha, overprint | `ExtGState` (`ca`/`CA`, `op`/`OP`, `OPM`) |
-| Layers: clip, opacity | `q`/clip/`Q`; transparency group for opacity |
+| Layers: clip, opacity, isolated, knockout | `q`/clip/`Q`; a transparency group (`/I`, `/K`) where they need one |
+| Blend modes, all 16 | `/BM` in the layer's `ExtGState` |
+| Soft masks (`push_mask`), alpha and luminosity | `/SMask` from a group; luminosity over black (`/BC`) |
+| Drop shadows of any shape (`push_layer_with_shadows`) | The shadow's density, rendered by 2D-Engine, as a 150 dpi image in a soft mask, its colour filled under it |
+| Tiling patterns | `PatternType 1`, coloured; an uncoloured one is written in its paint's colour |
+| Text render modes, text clips | `Tr` 0 to 7; invisible text is searchable |
 | Blend space `Srgb` (`SceneBuilder::set_blend_space`) | Pages and layer forms with transparency blend in `DeviceRGB` (`/Group /S /Transparency /CS /DeviceRGB`); linear-light scenes name no space |
 | Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask |
 | Images (`add_image`, `add_encoded_image`), drawn or as a fill paint | Image XObjects: JPEG as it is, others Flate with a soft mask for alpha |
@@ -234,8 +239,10 @@ With the profile, `finish` refuses a document that does not meet it
 `Figure "chart" on page 2 has no alternate text (7.3)`. On any `Document`,
 `structure` reads the tree and `set_structure` writes it back edited.
 
-For archiving, `writer.set_pdfa_profile(PdfA::A2u)?` writes PDF/A-2 or -3 at
-level b, u or a, with an sRGB output intent. It goes with the PDF/UA profile.
+For archiving, `writer.set_pdfa_profile(PdfA::A2u)?` writes PDF/A-1, -2 or -3
+at level b, u (not part 1) or a, with an sRGB output intent. PDF/A-1 has no
+transparency, so what uses it is refused by name, and it is saved with
+`SaveOptions::for_pdfa(profile)`. It goes with the PDF/UA profile.
 `finish` refuses what PDF/A forbids (`Error::NotArchival`), and so does
 `save` after later edits or with encryption (`Error::NotPdfA`). Files can be
 attached to PDF/A-3 with a `relationship` and a `mime_type`.

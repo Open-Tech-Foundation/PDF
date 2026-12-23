@@ -9,6 +9,26 @@ versioning: [SemVer](https://semver.org/).
 ## [Unreleased]
 
 ### Added
+- **otf-pdf-write:** What 2D-Engine 0.5 and 0.6 scenes add (D56). All 16
+  blend modes are written as `/BM`; isolated and knockout layers as
+  transparency groups with `/I` and `/K`; alpha and luminosity soft masks as
+  `/SMask`, luminosity over a black backdrop (`/BC`); text render modes as
+  `Tr` 0 to 7, invisible text (an OCR layer) and text clips included; and
+  tiling patterns as coloured `PatternType 1`, on fills, strokes and text.
+  Text is read once however often it is drawn. Compared with 2D-Engine's CPU
+  render in poppler and Ghostscript, and checked with qpdf.
+- **otf-pdf-write:** Drop shadows of any shape (D57): text, paths, images
+  with alpha, masked groups. 2D-Engine renders the shadow's density, which
+  is a soft mask over its colour as for box shadows, under the same
+  `set_shadow_resolution` and `set_max_mask_pixels`; over the limit is
+  `Error::ShadowTooLarge` before anything of the page is written.
+- **otf-pdf-doc, otf-pdf-write:** PDF/A-1b and -1a (D58): `PdfA::A1b` and
+  `A1a`. Part 1 forbids transparency, and `PdfWriter::finish` refuses it
+  naming the feature and its element, such as `Figure "chart" on page 2 uses
+  transparency: a blend mode (6.4)`. `pdfa_violations` audits part 1's
+  rules. `SaveOptions::for_pdfa` gives the options a profile needs: PDF 1.4
+  without object streams for part 1. veraPDF finds no failure in a sample of
+  either level.
 - **otf-pdf-write:** PDF/A output (D55): PDF/A-2b, 2u, 2a, 3b, 3u and 3a,
   with `PdfWriter::set_pdfa_profile`, alone or together with PDF/UA-1. The
   document gets an output intent with an sRGB ICC profile of our own, and
@@ -78,6 +98,8 @@ versioning: [SemVer](https://semver.org/).
   poppler and qpdf; the writer fuzz target sets them.
 
 ### Changed
+- **otf-pdf-write:** `otf-2d-engine-cpu` is now a dependency, not only of
+  the tests: it renders drop shadows' density.
 - **Breaking, otf-pdf-write:** moved to 2D-Engine 0.6, Fonts 0.9 and
   Pixels 0.9, whose types are in the API: `add_font` takes the 0.9 `Font`,
   `add_scene` the 0.6 `Scene`, `add_image` the 0.9 `Image`. The tree holds
@@ -90,6 +112,13 @@ versioning: [SemVer](https://semver.org/).
   tree's elements now. A tag with only an ID writes nothing, where it wrote
   an empty `/Span`. Roles that are not PDF 1.7 structure types, written as
   they were before, are refused.
+
+### Fixed
+- **otf-pdf-write:** A repeating gradient placed extremely far from the page
+  overflowed an integer: a panic in debug builds. It is
+  `Error::Unsupported` now. Found by the writer fuzz target, which so far
+  had most of its pages refused for their size; it now draws full pages and
+  starts from longer inputs.
 
 ## [0.5.0] - 2026-12-17
 

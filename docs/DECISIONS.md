@@ -353,3 +353,32 @@ Amends D37's tags. A scene's content tags (2D-Engine D-65) become the document's
 - **Links** get the Print flag, as every annotation must.
 - **The audit** reads no page content. It reports a font that is not embedded even if nothing is drawn with it, which the standard lets be: 8 of veraPDF's conforming files, listed in `corpus/baseline/pdfa.txt`. It finds nothing in any other conforming file of parts 2 and 3 there, and where it reports a non-conforming file its clause numbers agree with the file's.
 - Checked with veraPDF (`tsr verapdf`): the D54 sample at all six profiles, one file that is PDF/A-2a and PDF/UA-1 at once, a plain untagged page, and an attachment in PDF/A-3b, with no failure. The same samples without their output intent must fail.
+
+## D56: Blend modes, groups, soft masks, text modes and patterns
+2D-Engine 0.6 scenes say these things in PDF's own terms, so each is written as PDF has it, not flattened.
+- **Layers.** A layer is a transparency group when it has opacity, a blend mode, a mask or shadows, is isolated or knockout, or is an element of a knockout group. Any other is `q`, its clip and `Q`, as before. The group's space is D50's: `DeviceRGB` for an sRGB scene, none named for a linear-light one.
+- **Knockout.** In a knockout group each draw replaces the last by its shape. A fill and stroke in two passes is therefore put in one form, and a shadow's density is marked as shape (`/AIS`) with its colour's opacity in a form inside. poppler blends wrongly inside a knockout group that is not isolated, in both backends, so that case is compared with Ghostscript, which agrees with the engine exactly.
+- **Luminosity masks.** The engine weighs colours by Rec. 709 over black; PDF's weights for `DeviceRGB` are 0.30, 0.59 and 0.11. So in such a mask solids and gradient stops are written as the grey of their luminance, in a `DeviceGray` group. Two cases keep PDF's weights: images with colour, and a mask with a blend mode in it, which needs its colours.
+- **Text modes.** `Tr` 0 to 7. Fill and stroke are one `Tr 2` only if the stroke is opaque; PDF knocks the fill out under a translucent one where the engine paints over it, so then it is two passes. Emboldened text widens its fill with a stroke, so its outline is a second pass as well.
+- **Text clips.** The run that asks for the clip clips as it is drawn (`Tr` 4 to 7) if it is one opaque run and the layer follows at once. Otherwise the clip shows its runs again in one text object in `Tr 7`. PDF clips to a glyph's own outline, so emboldened text clips through an alpha mask of its drawing.
+- **Text is read once.** Any second showing has an empty `/ActualText`, and in a tagged document is an artifact.
+- **Patterns** are `PatternType 1`, `PaintType 1`. An uncoloured pattern is written in its paint's colour rather than as `PaintType 2`: it may paint with opacity and shadows, and the same pattern in one colour is written once in a document. A cell with a blend mode is an isolated group, as in the engine. A pattern under a singular transform is refused.
+- **Not isolated from the page.** The page group is isolated, so a blend over bare page sees nothing, as in the engine on a transparent target.
+- **Checked** against 2D-Engine's CPU render away from edges (where antialiasing differs by reader): blend modes, groups, text modes, patterns and masks within 2 codes in Cairo or Ghostscript; Splash within 4 for blends and 2 for text modes and masks, and 28 at a thin join of a patterned letter. Text clips differ by up to 13 on the rims of letters. The scenes are read back, and `qpdf --check` is clean.
+- The writer fuzz target draws all of it. It had been refusing nearly all its pages, whose size it read after the input had run out; it now finishes documents, and `scripts/fuzz.sh` starts it from long seeded inputs.
+
+## D57: Drop shadows of any shape
+A layer's shadows (2D-Engine D-110) are blurs of whatever it draws. They go the way of box shadows (D49): the density as a `DeviceGray` image in a luminosity soft mask, the colour filled under it.
+- **The engine renders the density.** The layer is recorded into a scene of its own with one black shadow and drawn by `otf-2d-engine-cpu`, with the layer moved out of the window so that the shadow alone is in it. The CPU renderer is thereby a dependency of `otf-pdf-write`. A second blur here could disagree with the engine's; a function in the engine giving a layer's shadow mask would make the recording unnecessary.
+- **Order.** The shadows and then the content are one group with the layer's opacity and blend; the clip and mask are the content's, and a shadow leaves them. The content stays vectors and text.
+- **Tags.** A shadow is an artifact.
+- **Limits** are D49's and cover shadows in patterns. The window is known before drawing: glyphs and images are measured, since a scene knows neither's size.
+- **Checked:** within 6 codes of the engine away from edges in Cairo at 96 dpi. At 192 dpi, enlarging the 150 dpi mask, thin letters' shadows are up to 20 off next to the letters; a higher `set_shadow_resolution` narrows that.
+
+## D58: PDF/A-1
+D55 left part 1 out. It is the one part that forbids transparency, which D56 adds a good deal of, and archives still ask for it.
+- **Transparency is refused by name:** an opacity below 1, a gradient with varying opacity, an image with alpha, a box or drop shadow, a blend mode, a soft mask, an isolated or knockout group. Each names its element. Nothing is flattened.
+- **PDF 1.4.** `save` refuses other than PDF 1.4 with a classic cross-reference table, which `SaveOptions::for_pdfa` gives; incremental saving is refused, as it keeps the file's structure. The ICC profile is version 2, with the curve as a table, and CID fonts have a `/CIDSet`.
+- **Refused as well:** at level A the roles PDF 1.4 does not have (`THead`, `TBody`, `TFoot`, ruby and warichu), which veraPDF fails too; attachments, layers, OpenType font files (a name-keyed CFF font), JPEG 2000.
+- **The audit** has part 1's clause for each shared rule, and rules of its own. On veraPDF's files for 1a and 1b it reports three conforming ones, for objects that nothing uses, now in `corpus/baseline/pdfa.txt`.
+- Checked with veraPDF: the report sample without transparency at 1b and 1a. A page of every D56 and D57 feature passes 2b, 2u, 2a, 3b, 3u, 3a and PDF/UA-1.

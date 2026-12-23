@@ -425,10 +425,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
+name = "otf-2d-engine-cache"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b8aba1d300fc9f5b0f878011d3e93b7445f9b35d377bb3c23771b1e6102825b6"
+
+[[package]]
 name = "otf-2d-engine-color"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "78a5264a3d2a66bef5618c4c11ff81d19b28fd8f6d61451b6968300cbf039eb1"
+
+[[package]]
+name = "otf-2d-engine-cpu"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1785636dd0dc19301085d935fa592dcd8d84a26f28d2f271f30d654efde43716"
+dependencies = [
+ "otf-2d-engine-cache",
+ "otf-2d-engine-color",
+ "otf-2d-engine-geom",
+ "otf-2d-engine-raster",
+ "otf-2d-engine-scene",
+]
 
 [[package]]
 name = "otf-2d-engine-geom"
@@ -580,6 +599,7 @@ name = "otf-pdf-write"
 version = "0.5.0"
 dependencies = [
  "otf-2d-engine-color",
+ "otf-2d-engine-cpu",
  "otf-2d-engine-geom",
  "otf-2d-engine-raster",
  "otf-2d-engine-scene",

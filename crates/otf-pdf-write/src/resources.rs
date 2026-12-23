@@ -21,8 +21,13 @@ pub(crate) struct GraphicsState {
     pub stroke_overprint: bool,
     /// Overprint mode 1 (`OPM 1`, nonzero) rather than 0.
     pub nonzero: bool,
-    /// A luminosity soft mask (`SMask`): an index into the masks.
+    /// A soft mask (`SMask`): an index into the masks.
     pub soft_mask: Option<u32>,
+    /// The blend mode (`BM`), unless it is `Normal`.
+    pub blend: Option<&'static str>,
+    /// Whether the soft mask is shape rather than opacity (`AIS`), which a
+    /// knockout group tells apart.
+    pub mask_is_shape: bool,
 }
 
 impl GraphicsState {
@@ -34,6 +39,8 @@ impl GraphicsState {
         stroke_overprint: false,
         nonzero: false,
         soft_mask: None,
+        blend: None,
+        mask_is_shape: false,
     };
 
     /// Whether this state differs from the page's starting one.
@@ -41,7 +48,7 @@ impl GraphicsState {
         *self == Self::OPAQUE
     }
 
-    fn to_dict(self, masks: &[ObjId]) -> Dict {
+    fn to_dict(self, masks: &[Dict]) -> Dict {
         let mut d = Dict::new();
         d.insert("Type", Name::from("ExtGState"));
         d.insert(
@@ -57,15 +64,17 @@ impl GraphicsState {
             d.insert("OP", self.stroke_overprint);
             d.insert("OPM", i64::from(self.nonzero));
         }
-        if let Some(form) = self
+        if let Some(mask) = self
             .soft_mask
             .and_then(|i| masks.get(usize::try_from(i).ok()?))
         {
-            let mut mask = Dict::new();
-            mask.insert("Type", Name::from("Mask"));
-            mask.insert("S", Name::from("Luminosity"));
-            mask.insert("G", *form);
-            d.insert("SMask", mask);
+            d.insert("SMask", mask.clone());
+        }
+        if let Some(blend) = self.blend {
+            d.insert("BM", Name::from(blend));
+        }
+        if self.mask_is_shape {
+            d.insert("AIS", true);
         }
         d
     }
@@ -119,12 +128,54 @@ pub(crate) struct Form {
     pub content: usize,
     /// Bounding box in page space (scene units).
     pub bbox: [f64; 4],
-    /// Blended in sRGB: its group names `DeviceRGB` (D50).
-    pub srgb: bool,
+    pub group: Group,
 }
 
-/// A luminosity soft mask: a `DeviceGray` transparency group, drawn over
-/// the page, whose grey is the alpha.
+/// How a transparency group composites: its `/Group` dictionary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) struct Group {
+    /// The colour space it blends in, if named (D50).
+    pub space: Option<&'static str>,
+    pub isolated: bool,
+    pub knockout: bool,
+}
+
+impl Group {
+    pub fn to_dict(self) -> Dict {
+        let mut d = Dict::new();
+        d.insert("Type", Name::from("Group"));
+        d.insert("S", Name::from("Transparency"));
+        if let Some(space) = self.space {
+            d.insert("CS", Name::from(space));
+        }
+        if self.isolated {
+            d.insert("I", true);
+        }
+        if self.knockout {
+            d.insert("K", true);
+        }
+        d
+    }
+}
+
+/// A tiling pattern (D56).
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct Tiling {
+    /// Its dictionary, but for its resources.
+    pub dict: Dict,
+    /// Index of its content stream.
+    pub content: usize,
+}
+
+/// A pattern: a shading's dictionary, or a tiling pattern (an index).
+#[derive(Debug, Clone, PartialEq)]
+enum Pattern {
+    Shading(Dict),
+    Tiling(usize),
+}
+
+/// A soft mask: a transparency group, drawn over the page, whose alpha or
+/// luminosity (a shading's or an image's grey, say) is the mask.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Mask {
     /// What the group draws.
@@ -143,6 +194,15 @@ pub(crate) enum MaskSource {
     /// A mask image (an index into [`Resources::mask_images`]) over the
     /// unit square, its first row at the top: a box shadow's density (D49).
     Image(u32),
+    /// Drawn content: a scene's own mask, or text to clip to (D56).
+    Content {
+        /// Index of its content stream.
+        content: usize,
+        /// Whether its alpha masks, rather than its luminosity.
+        alpha: bool,
+        /// The colour space of its group.
+        space: Option<&'static str>,
+    },
 }
 
 /// A `DeviceGray` image a soft mask draws: 8-bit, rows top to bottom.
@@ -158,7 +218,8 @@ pub(crate) struct MaskImage {
 pub(crate) struct Resources {
     states: BTreeMap<GraphicsState, String>,
     separations: Vec<(Separation, String)>,
-    patterns: Vec<(Dict, String)>,
+    patterns: Vec<(Pattern, String)>,
+    tilings: Vec<Tiling>,
     masks: Vec<Mask>,
     mask_images: Vec<MaskImage>,
     forms: Vec<Form>,
@@ -186,8 +247,37 @@ impl Resources {
         Name::from(name.as_str())
     }
 
-    /// The `/Pattern` name for `pattern`; equal patterns share one.
-    pub fn pattern(&mut self, pattern: Dict) -> Name {
+    /// The `/Pattern` name for the shading pattern `dict`; equal patterns
+    /// share one.
+    pub fn pattern(&mut self, dict: Dict) -> Name {
+        self.name_pattern(Pattern::Shading(dict))
+    }
+
+    /// The `/Pattern` name for `tiling`.
+    pub fn tiling(&mut self, tiling: Tiling) -> Name {
+        self.tilings.push(tiling);
+        self.name_pattern(Pattern::Tiling(self.tilings.len() - 1))
+    }
+
+    /// The name of the tiling pattern with this dictionary and a content
+    /// `same` accepts, if there is one.
+    pub fn find_tiling(&self, dict: &Dict, same: impl Fn(usize) -> bool) -> Option<Name> {
+        let index = self
+            .tilings
+            .iter()
+            .position(|t| t.dict == *dict && same(t.content))?;
+        let (_, name) = self
+            .patterns
+            .iter()
+            .find(|(p, _)| *p == Pattern::Tiling(index))?;
+        Some(Name::from(name.as_str()))
+    }
+
+    pub fn tilings(&self) -> &[Tiling] {
+        &self.tilings
+    }
+
+    fn name_pattern(&mut self, pattern: Pattern) -> Name {
         if let Some((_, name)) = self.patterns.iter().find(|(p, _)| *p == pattern) {
             return Name::from(name.as_str());
         }
@@ -234,13 +324,13 @@ impl Resources {
     }
 
     /// Registers a layer group and returns its `/XObject` name.
-    pub fn form(&mut self, content: usize, bbox: [f64; 4], srgb: bool) -> Name {
+    pub fn form(&mut self, content: usize, bbox: [f64; 4], group: Group) -> Name {
         let name = format!("X{}", self.forms.len());
         self.forms.push(Form {
             name: name.clone(),
             content,
             bbox,
-            srgb,
+            group,
         });
         Name::from(name.as_str())
     }
@@ -249,9 +339,9 @@ impl Resources {
         &self.forms
     }
 
-    /// The resource dictionary, with the fonts, forms and mask groups
-    /// already made.
-    pub fn to_dict(&self, fonts: Dict, xobjects: Dict, masks: &[ObjId]) -> Dict {
+    /// The resource dictionary, with the fonts, forms, soft masks and tiling
+    /// patterns already made.
+    pub fn to_dict(&self, fonts: Dict, xobjects: Dict, masks: &[Dict], tilings: &[ObjId]) -> Dict {
         let mut d = Dict::new();
         if !fonts.is_empty() {
             d.insert("Font", fonts);
@@ -273,7 +363,13 @@ impl Resources {
         if !self.patterns.is_empty() {
             let mut patterns = Dict::new();
             for (pattern, name) in &self.patterns {
-                patterns.insert(name.as_str(), pattern.clone());
+                match pattern {
+                    Pattern::Shading(dict) => patterns.insert(name.as_str(), dict.clone()),
+                    Pattern::Tiling(index) => match tilings.get(*index) {
+                        Some(id) => patterns.insert(name.as_str(), *id),
+                        None => continue,
+                    },
+                };
             }
             d.insert("Pattern", patterns);
         }
@@ -337,7 +433,7 @@ mod tests {
         };
         assert_eq!(cs[1], Object::Name(Name::from("Gold")));
         assert_eq!(cs[2], Object::Name(Name::from("DeviceCMYK")));
-        let dict = r.to_dict(Dict::new(), Dict::new(), &[]);
+        let dict = r.to_dict(Dict::new(), Dict::new(), &[], &[]);
         assert!(dict.get(b"ColorSpace").is_some());
         assert!(dict.get(b"Font").is_none());
     }

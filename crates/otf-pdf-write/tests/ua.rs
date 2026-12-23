@@ -279,3 +279,8 @@ fn every_glyph_needs_its_text() {
     );
     assert!(violations(glyph(0, true), |_| {})[0].contains(".notdef"));
 }
+
+#[test]
+fn the_effects_are_accessible() {
+    write("ua1", "pass-effects.pdf", &save(report::effects(ua)));
+}

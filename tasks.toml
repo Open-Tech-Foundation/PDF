@@ -82,7 +82,7 @@ run = "cargo build --release -p otf-pdf-cli && python3 scripts/check-interop.py"
 # pdf.js, and rebuild byte for byte. Needs qpdf, poppler-utils and Node;
 # pdf.js is pinned in scripts/pdfjs.
 [tasks.accept]
-run = "cargo test -p otf-pdf-write --test acceptance && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
+run = "cargo test -p otf-pdf-write --test acceptance --test effects && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
 env = { OTF_PDF_REQUIRE_TOOLS = "1" }
 
 # The PDF/UA-1 and PDF/A samples the tests write must pass veraPDF, and ones

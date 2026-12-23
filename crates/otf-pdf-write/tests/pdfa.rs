@@ -1,4 +1,4 @@
-//! PDF/A-2 and -3 output (DECISIONS.md D55): the report at every level, and
+//! PDF/A output (DECISIONS.md D55, D58): the report at every level, and
 //! what a profile forbids refused by name, when written and when saved.
 //!
 //! The files are written to `target/tmp/verapdf/`, one directory a flavour,
@@ -29,10 +29,176 @@ fn to(profile: PdfA) -> impl FnOnce(&mut PdfWriter) {
     move |w| w.set_pdfa_profile(profile).unwrap()
 }
 
+/// The report, as far as `profile` allows it: part 1 has no transparency.
+fn conforming(profile: PdfA) -> PdfWriter {
+    report::report(to(profile), profile.part() > 1)
+}
+
+#[test]
+fn the_effects_meet_every_profile_with_transparency() {
+    for profile in PdfA::ALL.into_iter().filter(|p| p.part() > 1) {
+        let bytes = save(report::effects(to(profile)));
+        write(&flavour(profile), "pass-effects.pdf", &bytes);
+        assert_eq!(open(&bytes).pdfa_violations(profile).unwrap(), []);
+    }
+}
+
+/// PDF/A-1 has no transparency: whatever is, is refused by its name.
+#[test]
+fn transparency_is_refused_by_name_in_part_1() {
+    use otf_pdf_write::color::BlendMode;
+    use otf_pdf_write::geom::{Point, RectRadii, Vec2};
+    use otf_pdf_write::scene::{
+        BoxShadow, ColorStop, DropShadow, Extend, LayerOptions, MaskKind, Tiling, TransformRef,
+    };
+    type Draw = fn(&mut SceneBuilder<'_>);
+    const AREA: Rect = Rect::new(9.0, 9.0, 40.0, 40.0);
+    fn layer(b: &mut SceneBuilder<'_>, options: LayerOptions) {
+        b.push_layer_with(&options, Affine::IDENTITY, None).unwrap();
+        fill(b, AREA, 0xff);
+        b.pop_layer().unwrap();
+    }
+    let cases: [(&str, Draw); 9] = [
+        ("an opacity below 1", |b| fill(b, AREA, 0x80)),
+        ("an opacity below 1", |b| {
+            layer(
+                b,
+                LayerOptions {
+                    alpha: 0.5,
+                    ..LayerOptions::default()
+                },
+            );
+        }),
+        ("a blend mode", |b| {
+            layer(
+                b,
+                LayerOptions {
+                    blend: BlendMode::Multiply,
+                    ..LayerOptions::default()
+                },
+            );
+        }),
+        ("an isolated or knockout group", |b| {
+            layer(
+                b,
+                LayerOptions {
+                    knockout: true,
+                    ..LayerOptions::default()
+                },
+            );
+        }),
+        ("a soft mask", |b| {
+            b.push_layer_with(&LayerOptions::default(), Affine::IDENTITY, None)
+                .unwrap();
+            fill(b, AREA, 0xff);
+            b.push_mask(MaskKind::Alpha).unwrap();
+            fill(b, AREA, 0xff);
+            b.pop_layer().unwrap();
+            b.pop_layer().unwrap();
+        }),
+        ("a box shadow", |b| {
+            let shadow = BoxShadow {
+                blur: 4.0,
+                ..BoxShadow::new(AREA, RectRadii::new(0.0, 0.0, 0.0, 0.0))
+            };
+            let black = Color::from_srgb8(0, 0, 0, 255);
+            b.box_shadow(&shadow, Affine::IDENTITY, black.into())
+                .unwrap();
+        }),
+        ("a drop shadow", |b| {
+            let shadow = DropShadow {
+                offset: Vec2::new(2.0, 2.0),
+                ..DropShadow::new(Color::from_srgb8(0, 0, 0, 255))
+            };
+            b.push_layer_with_shadows(&LayerOptions::default(), &[shadow], Affine::IDENTITY, None)
+                .unwrap();
+            fill(b, AREA, 0xff);
+            b.pop_layer().unwrap();
+        }),
+        ("a gradient with varying opacity", |b| {
+            let stops = [(0.0, 0xff), (1.0, 0x20)]
+                .map(|(at, c)| ColorStop::new(at, Color::from_rgba8_hex(c)));
+            let stops = b.intern_stops(&stops).unwrap();
+            let fade = Paint::LinearGradient {
+                start: Point::new(0.0, 0.0),
+                end: Point::new(40.0, 0.0),
+                stops,
+                extend: Extend::Pad,
+            };
+            b.fill(FillRule::NonZero, Affine::IDENTITY, &fade, &path(AREA))
+                .unwrap();
+        }),
+        // Inside a pattern too.
+        ("an opacity below 1", |b| {
+            b.push_pattern(&Tiling::new(Rect::new(0.0, 0.0, 5.0, 5.0)))
+                .unwrap();
+            fill(b, Rect::new(0.0, 0.0, 2.0, 5.0), 0x80);
+            let pattern = b.pop_pattern().unwrap();
+            let hatch = Paint::Pattern {
+                pattern,
+                transform: TransformRef::NONE,
+                color: None,
+            };
+            b.fill(FillRule::NonZero, Affine::IDENTITY, &hatch, &path(AREA))
+                .unwrap();
+        }),
+    ];
+    for (feature, draw) in cases {
+        let found = violations(PdfA::A1b, |b| tagged(b, tag("P", "it"), draw));
+        let wanted = format!("P \"it\" on page 1 uses transparency: {feature} (6.4)");
+        assert!(found.contains(&wanted), "{wanted}: {found:?}");
+        assert_eq!(
+            violations(PdfA::A2b, |b| tagged(b, tag("P", "it"), draw)),
+            [""; 0]
+        );
+    }
+    // The report has an image with alpha.
+    let err = sample(to(PdfA::A1a)).finish().unwrap_err().to_string();
+    assert!(err.contains("an image with alpha (6.4)"), "{err}");
+    // What is opaque is written: a pattern, text in outline.
+    assert_eq!(
+        violations(PdfA::A1b, |b| fill(b, AREA, 0x336699ff)),
+        [""; 0]
+    );
+}
+
+#[test]
+fn roles_newer_than_pdf_1_4_are_refused_in_part_1a() {
+    let table = |b: &mut SceneBuilder<'_>| {
+        tagged(b, tag("Table", ""), |b| {
+            tagged(b, tag("THead", "head"), |b| text(b, 9.0, 9.0, 9.0, "x"));
+        });
+    };
+    let problem = "THead \"head\" on page 1 has a role PDF 1.4 does not have; \
+                   leave the tag out (6.8.3.4)";
+    assert_eq!(violations(PdfA::A1a, table), [problem]);
+    assert_eq!(violations(PdfA::A1b, table), [""; 0]);
+    assert_eq!(violations(PdfA::A2a, table), [""; 0]);
+}
+
+#[test]
+fn part_1_is_saved_as_pdf_1_4() {
+    let doc = conforming(PdfA::A1a).finish().unwrap();
+    let err = doc.save(&SaveOptions::default()).unwrap_err().to_string();
+    assert!(err.contains("SaveOptions::for_pdfa (6.1.4)"), "{err}");
+    let bytes = doc.save(&SaveOptions::for_pdfa(PdfA::A1a)).unwrap();
+    assert!(bytes.starts_with(b"%PDF-1.4"));
+    assert!(
+        bytes.windows(9).any(|w| w == b"\nstartxre") && bytes.windows(6).any(|w| w == b"\nxref\n")
+    );
+    let options = SaveOptions::for_pdfa(PdfA::A1a);
+    let attach = |doc: &mut Document| {
+        doc.add_attachment("a.csv", b"1", &AttachmentOptions::default())
+            .unwrap();
+    };
+    assert!(saved(PdfA::A1b, &options, attach).contains("PDF/A-1 does not allow (6.1.11)"));
+    assert_eq!(saved(PdfA::A1b, &options, |_| {}), "");
+}
+
 #[test]
 fn the_report_meets_every_profile() {
     for profile in PdfA::ALL {
-        let bytes = save(sample(to(profile)));
+        let bytes = save(conforming(profile));
         write(&flavour(profile), "pass-report.pdf", &bytes);
         let doc = open(&bytes);
         assert_eq!(doc.pdfa(), Some(profile));
@@ -83,18 +249,19 @@ fn a_plain_page_meets_level_b() {
 #[test]
 fn a_claim_alone_is_the_control() {
     for profile in PdfA::ALL {
-        let mut doc = open(&save(sample(to(profile))));
+        let mut doc = open(&save(conforming(profile)));
         let mut catalog = doc.catalog();
         catalog.remove(b"OutputIntents");
         let id = doc.catalog_id().unwrap();
         doc.store_mut().set(id, Object::Dict(catalog));
         // Opened, not claimed here, so it saves; it is not held to a claim
         // someone else made.
-        let bytes = doc.save(&SaveOptions::default()).unwrap();
+        let options = SaveOptions::for_pdfa(profile);
+        let bytes = doc.save(&options).unwrap();
         write(&flavour(profile), "fail-control.pdf", &bytes);
         // Claiming it here is another matter.
         doc.set_pdfa(Some(profile)).unwrap();
-        let err = doc.save(&SaveOptions::default()).unwrap_err().to_string();
+        let err = doc.save(&options).unwrap_err().to_string();
         assert!(err.contains("no output intent"), "{err}");
     }
 }
@@ -245,7 +412,7 @@ impl otf_pdf_syntax::Entropy for Fixed {
 
 /// The finished document, edited by `edit`, saved with `options`.
 fn saved(profile: PdfA, options: &SaveOptions, edit: impl FnOnce(&mut Document)) -> String {
-    let mut doc = sample(to(profile)).finish().unwrap();
+    let mut doc = conforming(profile).finish().unwrap();
     edit(&mut doc);
     match doc.save(options) {
         Ok(_) => String::new(),

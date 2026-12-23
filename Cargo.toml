@@ -64,7 +64,7 @@ otf-2d-engine-color = "0.6.0"
 otf-2d-engine-scene = "0.6.0"
 # Box shadow masks (D49): the function the CPU renderer evaluates.
 otf-2d-engine-raster = "0.6.0"
-# Tests only: the reference render shadows are compared with.
+# Renders the density of drop shadows (D57), and what tests compare with.
 otf-2d-engine-cpu = "0.6.0"
 
 # Crypto (RustCrypto). Same versions as es-runtime's workspace (D3): the

@@ -88,6 +88,19 @@ impl Default for SaveOptions {
     }
 }
 
+impl SaveOptions {
+    /// The defaults, as `profile` allows them: PDF/A-1 is PDF 1.4 with a
+    /// classic cross-reference table, the others are PDF 1.7.
+    pub fn for_pdfa(profile: crate::PdfA) -> Self {
+        let mut options = Self::default();
+        if profile.part() == 1 {
+            options.version = Version::new(1, 4);
+            options.object_streams = false;
+        }
+        options
+    }
+}
+
 impl std::fmt::Debug for SaveOptions {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SaveOptions")

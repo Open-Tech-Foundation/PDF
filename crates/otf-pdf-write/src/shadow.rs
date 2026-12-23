@@ -7,10 +7,16 @@
 //! scale. A mask over the writer's pixel limit is an error, checked before
 //! anything of the page is written.
 
-use otf_2d_engine_geom::Affine;
-use otf_2d_engine_scene::{BoxShadow, DrawItem, ResolvedScene};
+use std::collections::{BTreeMap, HashSet};
 
-use crate::{Error, Result};
+use otf_2d_engine_geom::Affine;
+use otf_2d_engine_scene::{
+    BoxShadow, DrawItem, ImageRef, Paint, PatternRef, ResolveParams, ResolvedScene, Resolver,
+};
+
+use crate::fonts::Fonts;
+use crate::images::ImageEntry;
+use crate::{Error, Result, cast};
 
 /// Resolution 150 DPI: what a shadow's mask is rendered at unless the
 /// writer is told otherwise.
@@ -49,6 +55,19 @@ impl ShadowOptions {
     }
 }
 
+impl ShadowOptions {
+    /// Refuses a mask of `pixels` pixels if it is over the limit.
+    pub fn check(&self, pixels: u64) -> Result<()> {
+        if pixels > self.max_pixels {
+            return Err(Error::ShadowTooLarge {
+                pixels,
+                limit: self.max_pixels,
+            });
+        }
+        Ok(())
+    }
+}
+
 /// How many pixels `shadow`'s mask has at `scale`, as `shadow_mask`
 /// sizes it; `None` when the shadow is invalid or the scale is not.
 pub(crate) fn mask_pixels(shadow: &BoxShadow, scale: f64) -> Option<u64> {
@@ -64,32 +83,110 @@ pub(crate) fn mask_pixels(shadow: &BoxShadow, scale: f64) -> Option<u64> {
     pixels.is_finite().then_some(pixels as u64)
 }
 
-/// Checks that every shadow of `resolved` fits the pixel limit, before the
-/// page is written.
-pub(crate) fn check(
-    resolved: &ResolvedScene<'_>,
-    points_per_unit: f64,
-    options: &ShadowOptions,
-) -> Result<()> {
-    for item in resolved.items() {
-        let DrawItem::Shadow {
-            shadow, transform, ..
-        } = item
-        else {
-            continue;
-        };
-        let Some(scale) = options.scale(transform, points_per_unit) else {
-            continue;
-        };
-        let pixels = mask_pixels(&shadow, scale).unwrap_or(u64::MAX);
-        if pixels > options.max_pixels {
-            return Err(Error::ShadowTooLarge {
-                pixels,
-                limit: options.max_pixels,
-            });
+/// Checks that every shadow of a scene fits the pixel limit, before the page
+/// is written: boxes', layers', and those in patterns.
+pub(crate) struct Check<'a> {
+    pub options: &'a ShadowOptions,
+    pub fonts: &'a Fonts,
+    pub images: &'a BTreeMap<ImageRef, ImageEntry>,
+    /// Patterns checked, each at a scale.
+    seen: HashSet<(PatternRef, u64)>,
+}
+
+impl<'a> Check<'a> {
+    pub fn new(
+        options: &'a ShadowOptions,
+        fonts: &'a Fonts,
+        images: &'a BTreeMap<ImageRef, ImageEntry>,
+    ) -> Self {
+        Self {
+            options,
+            fonts,
+            images,
+            seen: HashSet::new(),
         }
     }
-    Ok(())
+
+    /// Checks `resolved`, drawn at `points_per_unit`.
+    pub fn scene(&mut self, resolved: &ResolvedScene<'_>, points_per_unit: f64) -> Result<()> {
+        let items: Vec<DrawItem<'_>> = resolved.items().collect();
+        for (at, item) in items.iter().enumerate() {
+            match item {
+                DrawItem::Shadow {
+                    shadow, transform, ..
+                } => {
+                    if let Some(scale) = self.options.scale(*transform, points_per_unit) {
+                        self.options
+                            .check(mask_pixels(shadow, scale).unwrap_or(u64::MAX))?;
+                    }
+                }
+                DrawItem::BeginLayer { shadows, .. } => {
+                    let Some(scale) = self.options.scale(Affine::IDENTITY, points_per_unit) else {
+                        continue;
+                    };
+                    for shadow in shadows.iter() {
+                        let window = cast::window(
+                            resolved,
+                            &items,
+                            at,
+                            &shadow,
+                            scale,
+                            self.fonts,
+                            self.images,
+                        );
+                        self.options.check(window.map_or(0, |w| w.pixels()))?;
+                    }
+                }
+                DrawItem::Fill {
+                    paint, transform, ..
+                }
+                | DrawItem::Stroke {
+                    paint, transform, ..
+                } => self.paint(resolved, paint, *transform, points_per_unit)?,
+                DrawItem::Glyphs {
+                    run,
+                    paint,
+                    transform,
+                    ..
+                } => {
+                    self.paint(resolved, paint, *transform, points_per_unit)?;
+                    if let Some((_, paint)) = run.stroke() {
+                        self.paint(resolved, &paint, *transform, points_per_unit)?;
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(())
+    }
+
+    fn paint(
+        &mut self,
+        resolved: &ResolvedScene<'_>,
+        paint: &Paint,
+        transform: Affine,
+        points_per_unit: f64,
+    ) -> Result<()> {
+        let Paint::Pattern {
+            pattern,
+            transform: placement,
+            ..
+        } = paint
+        else {
+            return Ok(());
+        };
+        let scale = points_per_unit * (transform * resolved.transform(*placement)).max_scale();
+        let Some(tiling) = resolved.scene().pattern(*pattern) else {
+            return Ok(());
+        };
+        if !self.seen.insert((*pattern, scale.to_bits())) {
+            return Ok(());
+        }
+        let mut resolver = Resolver::new();
+        let params = ResolveParams::new(tiling.rect).without_culling();
+        let cell = resolver.resolve_pattern(resolved.scene(), *pattern, &params);
+        self.scene(&cell, scale)
+    }
 }
 
 #[cfg(test)]

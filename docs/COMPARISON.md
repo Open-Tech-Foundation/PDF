@@ -71,13 +71,13 @@ Also watched, not in the table:
 | Font subsetting | ✅ TrueType, CFF, CID-keyed CFF | ⚠️ TrueType embedding | — | ✅ | ✅ | ✅ |
 | Variable fonts at any position, CFF2 | ✅ instanced by otf-fonts | ❌ | — | ✅ variable coordinates; ❔ CFF2 | ❔ | ❔ |
 | Gradients, transparency, soft masks | ✅ | ⚠️ by hand | — | ✅ plus sweep gradients and blend modes | ✅ | ✅ |
-| Blend modes (multiply, screen…) | ❌ waits on 2D-Engine | ⚠️ by hand | — | ✅ | ❔ | ❔ |
+| Blend modes (multiply, screen…) | ✅ all 16, isolated and knockout groups | ⚠️ by hand | — | ✅ | ❔ | ❔ |
 | CMYK, spot colours, overprint | ✅ all three | ⚠️ by hand | — | ⚠️ CMYK and spot; no overprint (its PDF/A docs say so) | ⚠️ CMYK | ⚠️ ICC; ❔ spot |
 | Images | ✅ JPEG passthrough incl. CMYK, PNG with alpha | ⚠️ `embed_image` | — | ✅ | ✅ many formats | ✅ |
 | Links, bookmarks, page labels | ✅ links, bookmarks; ⚠️ page labels after `finish` | ⚠️ by hand | — | ✅ | ✅ | ✅ |
 | Print boxes (trim, bleed) | ✅ checked nesting | ⚠️ by hand | — | ❔ | ❔ | ❔ |
 | Tagged PDF | ✅ structure tree from scene tags; read and edit | ❌ | — | ✅ rich tag tree | ❌ says so | ✅ |
-| PDF/A output | ✅ A-2 and A-3, levels b, u and a, checked at `finish`, at `save` and with veraPDF | ❌ | — | ✅ A-1 to A-4, checked at `finish` | ⚠️ A-1b, A-2b and X-1a identification and preflight | ✅ conversion |
+| PDF/A output | ✅ A-1 to A-3, every level, checked at `finish`, at `save` and with veraPDF | ❌ | — | ✅ A-1 to A-4, checked at `finish` | ⚠️ A-1b, A-2b and X-1a identification and preflight | ✅ conversion |
 | PDF/UA output | ✅ UA-1, checked at `finish` and with veraPDF | ❌ | — | ✅ UA-1 | ❌ | ⚠️ validation |
 | HTML or layout engine | — a separate project (planned) | ❌ | — | ❌ | ⚠️ basic HTML/CSS | ⚠️ HTML/CSS |
 | No I/O or clock (embeddable) | ✅ | ⚠️ date features read the clock | ✅ | ✅ | ❔ | ❔ |
@@ -116,7 +116,6 @@ Also watched, not in the table:
 | Form filling and flattening | pdf_oxide, pdfium-render | Phase 4 |
 | Signing and verification | pdf_oxide, pdfluent (commercial); oxidize-pdf verifies | Phase 5 |
 | Rendering | hayro (strongest in pure Rust), pdf_oxide, pdfium-render | Phase 8. Needs otf-fonts to load bare CFF and Type 1. |
-| Blend modes | krilla | Waits on 2D-Engine |
 | Images painting strokes and text | krilla | Next in Phase 6 |
 | Redaction | pdf_oxide, pdfluent | Not planned; candidate for Phase 9 |
 | OCR, Markdown/RAG export | pdf_oxide, oxidize-pdf | Not planned; outside our scope |

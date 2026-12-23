@@ -12,11 +12,12 @@ use std::path::PathBuf;
 use otf_fonts::{Font, LayoutOptions, Shaper, Variations, layout};
 use otf_pdf_doc::{Document, SaveOptions};
 use otf_pdf_syntax::OpenOptions;
-use otf_pdf_write::color::{BlendSpace, Color};
+use otf_pdf_write::color::{BlendMode, BlendSpace, Color};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, RectRadii, Size, Vec2};
 use otf_pdf_write::scene::{
-    BoxShadow, ColorStop, ContentTag, Extend, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions,
-    ImageRef, Paint, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
+    BoxShadow, ColorStop, ContentTag, DropShadow, Extend, FillRule, FontIdentity, FontRef, Glyph,
+    GlyphOptions, ImageRef, LayerOptions, MaskKind, Paint, Sampling, Scene, SceneBuilder,
+    SceneUnit, SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling, TransformRef,
 };
 use otf_pdf_write::{Error, Info, PdfWriter, TableScope, TagAttributes, Target, ViewerPreferences};
 
@@ -151,15 +152,38 @@ pub fn tagged(
     b.pop_tag().unwrap();
 }
 
+/// As [`tagged`], where the profile has the role; else the content alone.
+fn tagged_if(
+    on: bool,
+    b: &mut SceneBuilder<'_>,
+    role: &str,
+    draw: impl FnOnce(&mut SceneBuilder<'_>),
+) {
+    if on {
+        tagged(b, tag(role, ""), draw);
+    } else {
+        draw(b);
+    }
+}
+
 pub const TAMIL: &str = "இந்த அறிக்கை கடந்த ஆண்டின் விற்பனையையும் செலவுகளையும் விளக்குகிறது. \
                      நன்றி, வணக்கம்; க்ஷேத்திரம் ஸ்ரீ கொள்கை.";
 
-/// Two pages with everything the writer draws and tags.
+/// Two pages with everything the writer draws and tags; for PDF/A-1, without
+/// transparency and the parts of tables PDF 1.4 does not have.
 pub fn sample(set: impl FnOnce(&mut PdfWriter)) -> PdfWriter {
+    report(set, true)
+}
+
+pub fn report(set: impl FnOnce(&mut PdfWriter), transparent: bool) -> PdfWriter {
     let mut w = writer(set);
     let mut pixels = vec![0u8; 4 * 4 * 4];
     for (i, p) in pixels.iter_mut().enumerate() {
-        *p = (i * 4) as u8;
+        *p = if i % 4 == 3 && !transparent {
+            255
+        } else {
+            (i * 4) as u8
+        };
     }
     w.add_image(
         ImageRef(0),
@@ -192,7 +216,8 @@ pub fn sample(set: impl FnOnce(&mut PdfWriter)) -> PdfWriter {
                     text(b, 11.0, 30.0, 128.0, "the full figures");
                 });
                 // A translucent layer: its text is in a form.
-                b.push_layer(Default::default(), 0.6, Affine::IDENTITY, None)
+                let alpha = if transparent { 0.6 } else { 1.0 };
+                b.push_layer(Default::default(), alpha, Affine::IDENTITY, None)
                     .unwrap();
                 text(b, 11.0, 30.0, 146.0, "Provisional. தற்காலிகம்.");
                 b.pop_layer().unwrap();
@@ -221,22 +246,31 @@ pub fn sample(set: impl FnOnce(&mut PdfWriter)) -> PdfWriter {
                 let stops = b
                     .intern_stops(&[
                         ColorStop::new(0.0, Color::from_rgba8_hex(0x3366ccff)),
-                        ColorStop::new(1.0, Color::from_rgba8_hex(0x3366cc33)),
+                        ColorStop::new(
+                            1.0,
+                            Color::from_rgba8_hex(if transparent {
+                                0x3366cc33
+                            } else {
+                                0x99ccffff
+                            }),
+                        ),
                     ])
                     .unwrap();
-                let shadow = BoxShadow {
-                    blur: 6.0,
-                    ..BoxShadow::new(
-                        Rect::new(30.0, 260.0, 130.0, 320.0),
-                        RectRadii::new(4.0, 4.0, 4.0, 4.0),
+                if transparent {
+                    let shadow = BoxShadow {
+                        blur: 6.0,
+                        ..BoxShadow::new(
+                            Rect::new(30.0, 260.0, 130.0, 320.0),
+                            RectRadii::new(4.0, 4.0, 4.0, 4.0),
+                        )
+                    };
+                    b.box_shadow(
+                        &shadow,
+                        Affine::IDENTITY,
+                        Color::from_srgb8(0, 0, 0, 80).into(),
                     )
-                };
-                b.box_shadow(
-                    &shadow,
-                    Affine::IDENTITY,
-                    Color::from_srgb8(0, 0, 0, 80).into(),
-                )
-                .unwrap();
+                    .unwrap();
+                }
                 b.fill(
                     FillRule::NonZero,
                     Affine::IDENTITY,
@@ -275,7 +309,7 @@ pub fn sample(set: impl FnOnce(&mut PdfWriter)) -> PdfWriter {
             tagged(b, tag("Caption", ""), |b| {
                 text(b, 11.0, 30.0, 42.0, "Sales by year");
             });
-            tagged(b, tag("THead", ""), |b| {
+            tagged_if(transparent, b, "THead", |b| {
                 tagged(b, tag("TR", ""), |b| {
                     tagged(b, tag("TH", "year"), |b| text(b, 11.0, 30.0, 65.0, "ஆண்டு"));
                     tagged(b, tag("TH", "sales"), |b| {
@@ -283,7 +317,7 @@ pub fn sample(set: impl FnOnce(&mut PdfWriter)) -> PdfWriter {
                     });
                 });
             });
-            tagged(b, tag("TBody", ""), |b| {
+            tagged_if(transparent, b, "TBody", |b| {
                 for (i, row) in [["2024", "4", "home"], ["2025", "7", "abroad"]]
                     .iter()
                     .enumerate()
@@ -320,7 +354,116 @@ pub fn sample(set: impl FnOnce(&mut PdfWriter)) -> PdfWriter {
 }
 
 pub fn save(w: PdfWriter) -> Vec<u8> {
-    w.finish().unwrap().save(&SaveOptions::default()).unwrap()
+    let doc = w.finish().unwrap();
+    let options = doc
+        .pdfa()
+        .map_or_else(SaveOptions::default, SaveOptions::for_pdfa);
+    doc.save(&options).unwrap()
+}
+
+/// A page with what 2D-Engine 0.5 and 0.6 scenes add (D56, D57), tagged:
+/// blend modes, groups, text modes and clips, patterns, soft masks and drop
+/// shadows.
+pub fn effects(set: impl FnOnce(&mut PdfWriter)) -> PdfWriter {
+    let mut w = writer(set);
+    page(&mut w, |b| {
+        let area = |x: f64, y: f64| Rect::new(x, y, x + 60.0, y + 40.0);
+        tagged(b, tag("H1", ""), |b| {
+            let cast = DropShadow {
+                offset: Vec2::new(1.0, 2.0),
+                sigma: 1.5,
+                ..DropShadow::new(Color::from_srgb8(0, 0, 0, 140))
+            };
+            b.push_layer_with_shadows(&LayerOptions::default(), &[cast], Affine::IDENTITY, None)
+                .unwrap();
+            text(b, 24.0, 30.0, 20.0, "Effects — விளைவுகள்");
+            b.pop_layer().unwrap();
+        });
+        let figure = ContentTag {
+            alt: Some("Swatches of every effect"),
+            ..tag("Figure", "")
+        };
+        tagged(b, figure, |b| {
+            fill(b, Rect::new(30.0, 70.0, 390.0, 100.0), 0xe0c040ff);
+            for (i, blend) in BlendMode::ALL.into_iter().enumerate() {
+                let options = LayerOptions {
+                    blend,
+                    isolated: i % 2 == 0,
+                    knockout: i % 3 == 0,
+                    ..LayerOptions::default()
+                };
+                let x = 30.0 + 22.0 * i as f64;
+                b.push_layer_with(&options, Affine::IDENTITY, None).unwrap();
+                fill(b, Rect::new(x, 80.0, x + 20.0, 120.0), 0x3070b0c0);
+                b.pop_layer().unwrap();
+            }
+            for (i, kind) in [MaskKind::Alpha, MaskKind::Luminosity]
+                .into_iter()
+                .enumerate()
+            {
+                let at = area(30.0 + 80.0 * i as f64, 140.0);
+                b.push_layer_with(&LayerOptions::default(), Affine::IDENTITY, None)
+                    .unwrap();
+                fill(b, at, 0x802040ff);
+                b.push_mask(kind).unwrap();
+                fill(b, at, 0xc0c0c080);
+                b.pop_layer().unwrap();
+                b.pop_layer().unwrap();
+            }
+            b.push_pattern(&Tiling::new(Rect::new(0.0, 0.0, 8.0, 8.0)))
+                .unwrap();
+            fill(b, Rect::new(0.0, 0.0, 4.0, 8.0), 0x206040ff);
+            let pattern = b.pop_pattern().unwrap();
+            let hatch = Paint::Pattern {
+                pattern,
+                transform: TransformRef::NONE,
+                color: None,
+            };
+            b.fill(
+                FillRule::NonZero,
+                Affine::IDENTITY,
+                &hatch,
+                &path(area(190.0, 140.0)),
+            )
+            .unwrap();
+        });
+        tagged(b, tag("P", ""), |b| {
+            for (i, mode) in TextRenderMode::ALL.into_iter().enumerate() {
+                let y = 200.0 + 24.0 * i as f64;
+                run(b, "வணக்கம்", 18.0, y, mode);
+                if mode.clips() {
+                    b.push_text_clip().unwrap();
+                    fill(b, Rect::new(30.0, y - 6.0, 200.0, y), 0xc04020ff);
+                    b.pop_layer().unwrap();
+                }
+            }
+        });
+    })
+    .unwrap();
+    w
+}
+
+/// One Tamil word as a run in `mode`, its baseline at `y`.
+fn run(b: &mut SceneBuilder<'_>, text: &str, size: f32, y: f64, mode: TextRenderMode) {
+    let font = &fonts()[1];
+    let shapers = [Shaper::new(font, &Variations::new()).unwrap()];
+    let laid = layout(&shapers, text, &LayoutOptions::new(size)).unwrap();
+    let line = &laid.lines[0].runs[0];
+    let y0 = line.glyphs[0].y;
+    let glyphs: Vec<Glyph> = line
+        .glyphs
+        .iter()
+        .map(|g| Glyph::new(g.id.0, g.x, g.y - y0))
+        .collect();
+    let clusters: Vec<u32> = line.glyphs.iter().map(|g| g.cluster).collect();
+    let ink = Paint::hex(0x223344ff);
+    let stroke = (StrokeStyle::new(0.5), Paint::hex(0xcc2200ff));
+    let mut run = TextRun::new(FontRef(1), size, &ink, &glyphs);
+    run.transform = Affine::translate(Vec2::new(30.0, y));
+    run.mode = mode;
+    run.stroke = mode.strokes().then_some((&stroke.0, &stroke.1));
+    run.text = Some(SourceText::with_clusters(text, &clusters));
+    b.draw_text_run(&run).unwrap();
 }
 
 pub fn open(bytes: &[u8]) -> Document {

@@ -61,6 +61,20 @@ impl Content {
         self.op(operator, values.iter().map(|v| num(*v)).collect());
     }
 
+    /// Appends the operations of `other`.
+    pub fn append(&mut self, other: Content) {
+        let at = self.ops.len();
+        self.glyph_ops
+            .extend(other.glyph_ops.iter().map(|(i, face)| (i + at, *face)));
+        self.ops.extend(other.ops);
+    }
+
+    /// Whether the two draw the same: the same operations, with the same
+    /// faces' glyphs.
+    pub fn draws_as(&self, other: &Content) -> bool {
+        self.glyph_ops == other.glyph_ops && self.ops == other.ops
+    }
+
     /// `cm` with `transform`.
     pub fn concat(&mut self, transform: Affine) {
         self.nums(b"cm", &transform.as_coefficients());

@@ -264,6 +264,8 @@ pub(crate) enum Note {
     PrivateUse,
     /// A colour in `DeviceCMYK`.
     Cmyk,
+    /// Transparency, and what brings it.
+    Transparency(&'static str),
 }
 
 impl Note {
@@ -276,6 +278,7 @@ impl Note {
                 "uses CMYK, or a spot colour with a CMYK alternate; \
                  the output intent is sRGB"
             }
+            Note::Transparency(feature) => feature,
         }
     }
 }
@@ -290,6 +293,7 @@ pub(crate) struct Wants {
     pub notdef: bool,
     pub private_use: bool,
     pub cmyk: bool,
+    pub transparency: bool,
 }
 
 impl Marks {
@@ -314,6 +318,7 @@ impl Marks {
             Note::Notdef => self.wants.notdef,
             Note::PrivateUse => self.wants.private_use,
             Note::Cmyk => self.wants.cmyk,
+            Note::Transparency(_) => self.wants.transparency,
         };
         if !wanted {
             return;
@@ -334,8 +339,37 @@ impl Marks {
         }
     }
 
-    /// Numbers a new stream of the page.
+    /// Stops marking, for the content of a tiling pattern: it stands in
+    /// many places at once, and belongs to what is painted with it. Returns
+    /// what [`resume`](Self::resume) takes.
+    pub fn pause(&mut self) -> (bool, Option<bool>) {
+        (std::mem::replace(&mut self.active, false), self.open.take())
+    }
+
+    pub fn resume(&mut self, (active, open): (bool, Option<bool>)) {
+        self.active = active;
+        self.open = open;
+    }
+
+    /// Whether content is being marked.
+    pub fn is_active(&self) -> bool {
+        self.active
+    }
+
+    /// Makes what follows an artifact, until [`end`](Self::end): a mask's
+    /// content, which is never shown.
+    pub fn begin_artifact(&mut self, content: &mut Content) {
+        if self.active {
+            self.close(content);
+            self.stack.push(Open::Artifact);
+        }
+    }
+
+    /// Numbers a new stream of the page. One that is not marked has none.
     pub fn stream(&mut self) -> usize {
+        if !self.active {
+            return usize::MAX;
+        }
         self.streams.push(usize::MAX);
         self.streams.len() - 1
     }

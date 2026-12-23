@@ -193,6 +193,8 @@ fn external_corpus_pdfa() {
     use otf_pdf_doc::PdfA;
     against_baseline("pdfa", |key, bytes| {
         let profile = [
+            ("PDF_A-1b/", PdfA::A1b),
+            ("PDF_A-1a/", PdfA::A1a),
             ("PDF_A-2b/", PdfA::A2b),
             ("PDF_A-2u/", PdfA::A2u),
             ("PDF_A-2a/", PdfA::A2a),

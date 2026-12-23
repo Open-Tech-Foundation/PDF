@@ -34,9 +34,10 @@
 //! [`PdfWriter::set_page_boxes`] (D46). Page labels, named destinations and
 //! how the document opens are set on the writer too (D51). Content tags make
 //! a tagged PDF (D53), to PDF/UA-1 with [`PdfWriter::set_ua_profile`] (D54); [`PdfWriter::set_pdfa_profile`]
-//! writes PDF/A (D55). Box shadows are images of their
+//! writes PDF/A (D55, D58). Box and drop shadows are images of their
 //! density used as soft masks, at [`PdfWriter::set_shadow_resolution`]
-//! (D49). Variable fonts are drawn at each
+//! (D49, D57). Blend modes, groups, soft masks, text render modes and
+//! tiling patterns are PDF's own (D56). Variable fonts are drawn at each
 //! run's position and CFF2 fonts embedded as CFF (D42). Document info
 //! and language are set with [`PdfWriter::set_info`] and
 //! [`PdfWriter::set_lang`], or on the finished [`Document`]. What this version cannot
@@ -44,6 +45,7 @@
 //! [`Error::Unsupported`] rather than drawn wrong.
 
 mod boxes;
+mod cast;
 mod content;
 mod fonts;
 mod gradient;
@@ -74,7 +76,7 @@ use crate::fonts::Fonts;
 use crate::images::ImageEntry;
 pub use crate::links::{Bookmark, Target};
 use crate::links::{Destination, Link, PageSpace, Places};
-use crate::resources::{MaskSource, Resources};
+use crate::resources::{Group, MaskSource, Resources};
 use crate::shadow::ShadowOptions;
 pub use crate::shadow::{DEFAULT_MAX_MASK_PIXELS, DEFAULT_SHADOW_RESOLUTION};
 pub use crate::tags::TagAttributes;
@@ -154,7 +156,7 @@ pub enum Error {
         /// The face given to the writer.
         found: FontIdentity,
     },
-    /// A box shadow's mask would have more pixels than the writer's limit
+    /// A shadow's mask, a box's or a layer's, would have more pixels than the writer's limit
     /// ([`PdfWriter::set_max_mask_pixels`]). Nothing of the scene is
     /// written; lower the shadow resolution or raise the limit.
     ShadowTooLarge {
@@ -224,7 +226,7 @@ impl fmt::Display for Error {
             },
             Error::ShadowTooLarge { pixels, limit } => write!(
                 f,
-                "a box shadow's mask needs {pixels} pixels, over the limit of {limit}"
+                "a shadow's mask needs {pixels} pixels, over the limit of {limit}"
             ),
             Error::InvalidResolution => {
                 write!(f, "the shadow resolution must be positive and finite")
@@ -649,6 +651,10 @@ impl PdfWriter {
     /// images are written without `/Interpolate`, which PDF/A forbids, so
     /// viewers choose how to scale them.
     ///
+    /// PDF/A-1 has no transparency: whatever is, is a violation that names
+    /// it, such as a blend mode or a drop shadow. Save such a document with
+    /// [`SaveOptions::for_pdfa`](otf_pdf_doc::SaveOptions::for_pdfa).
+    ///
     /// The finished [`Document`] is held to the profile as well: saving it
     /// encrypted, or after an edit the profile forbids, is refused.
     pub fn set_pdfa_profile(&mut self, profile: PdfA) -> Result<()> {
@@ -661,6 +667,11 @@ impl PdfWriter {
         Ok(())
     }
 
+    /// Whether the document is PDF/A-1.
+    fn first_part(&self) -> bool {
+        self.pdfa.is_some_and(|p| p.part() == 1)
+    }
+
     /// What the profiles set want of the pages.
     fn wants(&self) -> Wants {
         let ua = self.ua.is_some();
@@ -668,9 +679,10 @@ impl PdfWriter {
         Wants {
             marked: ua || pdfa(PdfA::needs_tags),
             every_glyph: ua || pdfa(PdfA::needs_unicode),
-            notdef: ua || self.pdfa.is_some(),
-            private_use: pdfa(PdfA::needs_tags),
+            notdef: ua || pdfa(|p| p.part() > 1),
+            private_use: pdfa(|p| p.needs_tags() && p.part() > 1),
             cmyk: self.pdfa.is_some(),
+            transparency: self.first_part(),
         }
     }
 
@@ -684,18 +696,30 @@ impl PdfWriter {
                 problem: problem.to_owned(),
             });
         };
+        let part1 = profile.part() == 1;
+        // Part 1 numbers its clauses its own way.
+        let (color, unicode, limits, tagging) = if part1 {
+            ("6.2.3.3", "6.3.8", "6.1.12", "6.8")
+        } else {
+            ("6.2.4.3", "6.2.11.7.2", "6.1.13", "6.7")
+        };
         for (element, note) in &self.notes {
             let clause = match note {
-                Note::Cmyk => "6.2.4.3",
-                Note::Notdef => "6.2.11.8",
-                Note::NoText(_) if profile.needs_unicode() => "6.2.11.7.2",
-                Note::PrivateUse => "6.2.11.7.3",
-                Note::NoText(_) => continue,
+                Note::Cmyk => color,
+                Note::NoText(_) if profile.needs_unicode() => unicode,
+                Note::Notdef if !part1 => "6.2.11.8",
+                Note::PrivateUse if !part1 => "6.2.11.7.3",
+                Note::Transparency(_) if part1 => "6.4",
+                // Asked for by another profile.
+                _ => continue,
             };
             report(clause, element.clone(), note.problem());
         }
         for (i, page) in self.pages.iter().enumerate() {
             let side = 3.0..=14400.0;
+            if part1 {
+                break; // It has no limit.
+            }
             if !side.contains(&page.size.0) || !side.contains(&page.size.1) {
                 report(
                     "6.1.13",
@@ -706,13 +730,24 @@ impl PdfWriter {
         }
         if self.streams.iter().any(|s| s.nesting() > MAX_STATE_DEPTH) {
             report(
-                "6.1.13",
+                limits,
                 "the document".into(),
                 "nests layers so that graphics states are over 28 deep",
             );
         }
+        if part1 && profile.needs_tags() {
+            for element in &self.tags.elements {
+                if LATER_ROLES.contains(&element.role.as_str()) {
+                    report(
+                        "6.8.3.4",
+                        element.describe(),
+                        "has a role PDF 1.4 does not have; leave the tag out",
+                    );
+                }
+            }
+        }
         if profile.needs_tags() && !self.tags.has_content() {
-            report("6.7", "the document".into(), "has no tagged content");
+            report(tagging, "the document".into(), "has no tagged content");
         }
         out
     }
@@ -755,7 +790,7 @@ impl PdfWriter {
             return Err(Error::InvalidPageSize);
         }
         self.fonts.check(resolved.scene())?;
-        shadow::check(resolved, scale, &self.shadows)?;
+        shadow::Check::new(&self.shadows, &self.fonts, &self.images).scene(resolved, scale)?;
         let page = self.pages.len();
         self.tags.check(resolved, page)?;
         let wants = self.wants();
@@ -828,7 +863,7 @@ impl PdfWriter {
             if entry.is_empty() {
                 continue;
             }
-            let embedded = fonts::embed(store, entry)?;
+            let embedded = fonts::embed(store, entry, self.first_part())?;
             for stream in &mut self.streams {
                 stream.renumber_glyphs(face, &embedded.codes);
             }
@@ -859,7 +894,7 @@ impl PdfWriter {
             dict.insert("Type", Name::from("XObject"));
             dict.insert("Subtype", Name::from("Form"));
             dict.insert("BBox", rect_array(form.bbox));
-            dict.insert("Group", transparency_group(form.srgb));
+            dict.insert("Group", form.group.to_dict());
             dict.insert("Resources", resources_id);
             let raw = write_content(&content.ops)?;
             store.set(
@@ -891,48 +926,87 @@ impl PdfWriter {
                 raw: raw.into(),
             }))?);
         }
-        // Soft masks: a transparency group in DeviceGray whose luminosity is
-        // the alpha (a gradient's, or a shadow's density), drawn in the
-        // space the mask is set in.
-        let mut mask_ids = Vec::with_capacity(self.resources.masks().len());
+        // Soft masks: a transparency group whose luminosity, or alpha, is
+        // the mask, drawn in the space the mask is set in.
+        let mut masks = Vec::with_capacity(self.resources.masks().len());
         for mask in self.resources.masks() {
-            let mut content = Content::default();
-            content.op(b"q", Vec::new());
-            content.nums(b"cm", &mask.transform);
-            let mut resources = Dict::new();
-            match &mask.source {
-                MaskSource::Shading(shading) => {
-                    content.op(b"sh", vec![Object::Name(Name::from("Sh0"))]);
-                    let mut shadings = Dict::new();
-                    shadings.insert("Sh0", shading.clone());
-                    resources.insert("Shading", shadings);
+            let mut group = Group {
+                space: Some("DeviceGray"),
+                ..Group::default()
+            };
+            let mut soft_mask = Dict::new();
+            soft_mask.insert("Type", Name::from("Mask"));
+            let (raw, resources) = if let MaskSource::Content {
+                content,
+                alpha,
+                space,
+            } = mask.source
+            {
+                group.space = space;
+                group.isolated = true;
+                soft_mask.insert("S", Name::from(if alpha { "Alpha" } else { "Luminosity" }));
+                if !alpha {
+                    // Over black, so what it does not cover hides.
+                    let parts = if space == Some("DeviceGray") { 1 } else { 3 };
+                    soft_mask.insert("BC", vec![Object::Int(0); parts]);
                 }
-                MaskSource::Image(index) => {
-                    let id = usize::try_from(*index)
-                        .ok()
-                        .and_then(|i| mask_image_ids.get(i))
-                        .ok_or(Error::Unsupported("a soft mask without its image"))?;
-                    content.op(b"Do", vec![Object::Name(Name::from("Im0"))]);
-                    let mut images = Dict::new();
-                    images.insert("Im0", *id);
-                    resources.insert("XObject", images);
+                let content = self
+                    .streams
+                    .get(content)
+                    .ok_or(Error::Unsupported("a soft mask without content"))?;
+                (write_content(&content.ops)?, Object::Ref(resources_id))
+            } else {
+                soft_mask.insert("S", Name::from("Luminosity"));
+                let mut content = Content::default();
+                content.op(b"q", Vec::new());
+                content.nums(b"cm", &mask.transform);
+                let mut resources = Dict::new();
+                match &mask.source {
+                    MaskSource::Shading(shading) => {
+                        content.op(b"sh", vec![Object::Name(Name::from("Sh0"))]);
+                        let mut shadings = Dict::new();
+                        shadings.insert("Sh0", shading.clone());
+                        resources.insert("Shading", shadings);
+                    }
+                    MaskSource::Image(index) => {
+                        let id = usize::try_from(*index)
+                            .ok()
+                            .and_then(|i| mask_image_ids.get(i))
+                            .ok_or(Error::Unsupported("a soft mask without its image"))?;
+                        content.op(b"Do", vec![Object::Name(Name::from("Im0"))]);
+                        let mut images = Dict::new();
+                        images.insert("Im0", *id);
+                        resources.insert("XObject", images);
+                    }
+                    MaskSource::Content { .. } => {}
                 }
-            }
-            content.op(b"Q", Vec::new());
-            let mut group = Dict::new();
-            group.insert("Type", Name::from("Group"));
-            group.insert("S", Name::from("Transparency"));
-            group.insert("CS", Name::from("DeviceGray"));
+                content.op(b"Q", Vec::new());
+                (write_content(&content.ops)?, Object::Dict(resources))
+            };
             let mut dict = Dict::new();
             dict.insert("Type", Name::from("XObject"));
             dict.insert("Subtype", Name::from("Form"));
             dict.insert("BBox", rect_array(mask.bbox));
-            dict.insert("Group", group);
+            dict.insert("Group", group.to_dict());
             dict.insert("Resources", resources);
-            let raw = write_content(&content.ops)?;
-            mask_ids.push(store.add(Object::Stream(Stream {
+            let id = store.add(Object::Stream(Stream {
                 dict,
                 raw: raw.into(),
+            }))?;
+            soft_mask.insert("G", id);
+            masks.push(soft_mask);
+        }
+        let mut tilings = Vec::with_capacity(self.resources.tilings().len());
+        for tiling in self.resources.tilings() {
+            let content = self
+                .streams
+                .get(tiling.content)
+                .ok_or(Error::Unsupported("a pattern without content"))?;
+            let mut dict = tiling.dict.clone();
+            dict.insert("Resources", resources_id);
+            tilings.push(store.add(Object::Stream(Stream {
+                dict,
+                raw: write_content(&content.ops)?.into(),
             }))?);
         }
         for (handle, entry) in &self.images {
@@ -940,7 +1014,9 @@ impl PdfWriter {
                 xobjects.insert(name.as_str(), id);
             }
         }
-        let resources = self.resources.to_dict(font_objects, xobjects, &mask_ids);
+        let resources = self
+            .resources
+            .to_dict(font_objects, xobjects, &masks, &tilings);
         store.set(resources_id, Object::Dict(resources));
 
         let mut pages = Vec::with_capacity(self.pages.len());
@@ -962,7 +1038,11 @@ impl PdfWriter {
             dict.insert("MediaBox", rect_array([0.0, 0.0, page.size.0, page.size.1]));
             page.boxes.write(&mut dict, page.space);
             if page.srgb_group {
-                dict.insert("Group", transparency_group(true));
+                let group = Group {
+                    space: Some("DeviceRGB"),
+                    ..Group::default()
+                };
+                dict.insert("Group", group.to_dict());
             }
             dict.insert("Resources", resources_id);
             dict.insert("Contents", contents);
@@ -1054,7 +1134,7 @@ impl PdfWriter {
             doc.set_pdfua_part(Some(profile.part()))?;
         }
         if let Some(profile) = self.pdfa {
-            add_output_intent(&mut doc)?;
+            add_output_intent(&mut doc, profile)?;
             doc.set_pdfa(Some(profile))?;
             let violations = doc.pdfa_violations(profile)?;
             if !violations.is_empty() {
@@ -1065,16 +1145,21 @@ impl PdfWriter {
     }
 }
 
+/// The standard structure types newer than PDF 1.4, and so than PDF/A-1.
+const LATER_ROLES: [&str; 11] = [
+    "THead", "TBody", "TFoot", "Annot", "Ruby", "RB", "RT", "RP", "Warichu", "WT", "WP",
+];
+
 /// How deep `q` may nest in PDF/A (6.1.13).
 const MAX_STATE_DEPTH: usize = 28;
 
 /// Says the document's device colours are sRGB, with the profile embedded.
-fn add_output_intent(doc: &mut Document) -> Result<()> {
+fn add_output_intent(doc: &mut Document, pdfa: PdfA) -> Result<()> {
     let mut dict = Dict::new();
     dict.insert("N", 3i64);
     let profile = doc.store_mut().add(Object::Stream(Stream {
         dict,
-        raw: icc::srgb().into(),
+        raw: icc::srgb(pdfa.part() == 1).into(),
     }))?;
     let name = resources::text_string("sRGB IEC61966-2.1");
     let mut intent = Dict::new();
@@ -1102,19 +1187,6 @@ fn points_per_unit(unit: SceneUnit) -> Option<f64> {
         SceneUnit::Pixel => Some(0.75),
         _ => None,
     }
-}
-
-/// A transparency group's dictionary: blending in `DeviceRGB` for an sRGB
-/// scene, so every viewer mixes translucency as the scene says (D50), and
-/// in the space a viewer chooses for a linear-light one, as before.
-fn transparency_group(srgb: bool) -> Dict {
-    let mut group = Dict::new();
-    group.insert("Type", Name::from("Group"));
-    group.insert("S", Name::from("Transparency"));
-    if srgb {
-        group.insert("CS", Name::from("DeviceRGB"));
-    }
-    group
 }
 
 fn rect_array(r: [f64; 4]) -> Object {

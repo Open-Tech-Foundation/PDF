@@ -70,6 +70,45 @@ impl ImageEntry {
         matches!(self.data, ImageData::Samples { alpha: Some(_), .. })
     }
 
+    /// Its pixels as 2D-Engine takes them: RGBA, premultiplied, sRGB-encoded.
+    /// Without `colours`, white: only the alpha is wanted, and a JPEG need
+    /// not be decoded for it.
+    pub fn premultiplied(&self, colours: bool) -> Result<Vec<u8>> {
+        let decoded;
+        let data = match &self.data {
+            ImageData::Jpeg { bytes, .. } if colours => {
+                decoded = decode(Image::from_stream(std::io::Cursor::new(bytes.clone()))?)?;
+                &decoded
+            }
+            data => data,
+        };
+        let (w, h) = self.size();
+        let count = w as usize * h as usize;
+        let mut out = Vec::with_capacity(count.saturating_mul(4));
+        let (gray, color, alpha) = match data {
+            ImageData::Samples {
+                gray, color, alpha, ..
+            } => (*gray, color.as_slice(), alpha.as_deref()),
+            ImageData::Jpeg { .. } => (true, &[][..], None),
+        };
+        let channels = if gray { 1 } else { 3 };
+        for i in 0..count {
+            let a = alpha.and_then(|m| m.get(i)).copied().unwrap_or(255);
+            let sample = |c: usize| {
+                let at = i * channels + if gray { 0 } else { c };
+                let v = if colours {
+                    color.get(at).copied()
+                } else {
+                    None
+                };
+                let v = u32::from(v.unwrap_or(255)) * u32::from(a);
+                u8::try_from((v + 127) / 255).unwrap_or(255)
+            };
+            out.extend([sample(0), sample(1), sample(2), a]);
+        }
+        Ok(out)
+    }
+
     /// Whether its samples are CMYK.
     pub fn is_cmyk(&self) -> bool {
         matches!(

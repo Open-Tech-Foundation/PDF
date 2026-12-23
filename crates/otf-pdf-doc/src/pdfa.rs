@@ -1,4 +1,4 @@
-//! PDF/A, the archival profiles (ISO 19005-2 and -3): the claim in the XMP
+//! PDF/A, the archival profiles (ISO 19005-1, -2 and -3): the claim in the XMP
 //! metadata, and an audit of what the profiles forbid that can be seen in a
 //! document's objects.
 //!
@@ -18,11 +18,17 @@ use crate::store::Store;
 /// A PDF/A profile: a part of ISO 19005 and a conformance level.
 ///
 /// Parts 2 and 3 are the same but for attachments: part 2 takes only PDF/A
-/// files, part 3 any. Level B keeps the look of the pages, U adds that all
+/// files, part 3 any. Part 1 is older and stricter: it is PDF 1.4 without
+/// transparency, layers or attachments, saved with
+/// [`SaveOptions::for_pdfa`]. Level B keeps the look of the pages, U adds that all
 /// text has Unicode, and A that the document is tagged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum PdfA {
+    /// PDF/A-1b.
+    A1b,
+    /// PDF/A-1a.
+    A1a,
     /// PDF/A-2b.
     A2b,
     /// PDF/A-2u.
@@ -39,7 +45,9 @@ pub enum PdfA {
 
 impl PdfA {
     /// Every profile.
-    pub const ALL: [PdfA; 6] = [
+    pub const ALL: [PdfA; 8] = [
+        PdfA::A1b,
+        PdfA::A1a,
         PdfA::A2b,
         PdfA::A2u,
         PdfA::A2a,
@@ -48,9 +56,10 @@ impl PdfA {
         PdfA::A3a,
     ];
 
-    /// The part of ISO 19005: 2 or 3.
+    /// The part of ISO 19005: 1, 2 or 3.
     pub const fn part(self) -> u32 {
         match self {
+            PdfA::A1b | PdfA::A1a => 1,
             PdfA::A2b | PdfA::A2u | PdfA::A2a => 2,
             PdfA::A3b | PdfA::A3u | PdfA::A3a => 3,
         }
@@ -59,20 +68,20 @@ impl PdfA {
     /// The conformance level, as the XMP metadata names it: `B`, `U` or `A`.
     pub const fn level(self) -> &'static str {
         match self {
-            PdfA::A2b | PdfA::A3b => "B",
+            PdfA::A1b | PdfA::A2b | PdfA::A3b => "B",
             PdfA::A2u | PdfA::A3u => "U",
-            PdfA::A2a | PdfA::A3a => "A",
+            PdfA::A1a | PdfA::A2a | PdfA::A3a => "A",
         }
     }
 
     /// Whether all text must have Unicode: levels U and A.
     pub const fn needs_unicode(self) -> bool {
-        !matches!(self, PdfA::A2b | PdfA::A3b)
+        !matches!(self, PdfA::A1b | PdfA::A2b | PdfA::A3b)
     }
 
     /// Whether the document must be tagged: level A.
     pub const fn needs_tags(self) -> bool {
-        matches!(self, PdfA::A2a | PdfA::A3a)
+        matches!(self, PdfA::A1a | PdfA::A2a | PdfA::A3a)
     }
 
     pub(crate) fn from_claim(part: &str, level: &str) -> Option<PdfA> {
@@ -164,26 +173,32 @@ impl View<'_> {
 }
 
 struct Rule {
-    clause: &'static str,
+    /// The clause in parts 2 and 3; none if they allow it.
+    clause: Option<&'static str>,
+    /// The clause in part 1; none if it says nothing of it.
+    first: Option<&'static str>,
     problem: &'static str,
     broken: fn(&View<'_>) -> bool,
 }
 
-/// What parts 2 and 3 forbid of any dictionary. The clauses are the same in
-/// both.
+/// What the parts forbid of any dictionary. The clauses are the same in parts
+/// 2 and 3.
 const RULES: &[Rule] = &[
     Rule {
-        clause: "6.1.7.1",
+        clause: Some("6.1.7.1"),
+        first: Some("6.1.7"),
         problem: "keeps its data in another file",
         broken: |v| v.stream && v.has(&[b"F", b"FFilter", b"FDecodeParms"]),
     },
     Rule {
-        clause: "6.1.7.2",
+        clause: Some("6.1.7.2"),
+        first: Some("6.1.10"),
         problem: "is compressed with LZW or has a Crypt filter",
         broken: |v| v.stream && v.filtered_by(&[b"LZWDecode", b"LZW", b"Crypt"]),
     },
     Rule {
-        clause: "6.2.5",
+        clause: Some("6.2.5"),
+        first: Some("6.2.8"),
         problem: "has a transfer function or a halftone phase",
         broken: |v| {
             v.is(b"Type", &[b"ExtGState"])
@@ -191,7 +206,8 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.2.5",
+        clause: Some("6.2.5"),
+        first: None,
         problem: "is a halftone with a name, or not of type 1 or 5",
         broken: |v| {
             v.get(b"HalftoneType")
@@ -199,7 +215,8 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.2.8",
+        clause: Some("6.2.8"),
+        first: Some("6.2.4"),
         problem: "is an image with interpolation, alternates or OPI data",
         broken: |v| {
             v.stream
@@ -208,7 +225,8 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.2.9",
+        clause: Some("6.2.9"),
+        first: Some("6.2.5"),
         problem: "is PostScript or refers to another file's page",
         broken: |v| {
             v.stream
@@ -218,7 +236,8 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.2.11.4",
+        clause: Some("6.2.11.4"),
+        first: Some("6.3.4"),
         problem: "is a font that is not embedded",
         broken: |v| {
             v.is(b"Type", &[b"Font"])
@@ -248,7 +267,8 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.3.1",
+        clause: Some("6.3.1"),
+        first: Some("6.5.2"),
         problem: "is an annotation with sound, video or 3D content",
         broken: |v| {
             v.is_annotation()
@@ -259,7 +279,8 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.3.2",
+        clause: Some("6.3.2"),
+        first: Some("6.5.3"),
         problem: "is an annotation that is hidden or does not print",
         broken: |v| {
             const HIDDEN: i64 = 1 | 2 | 32 | 256; // Invisible, Hidden, NoView, ToggleNoView
@@ -272,14 +293,16 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.4",
+        clause: Some("6.4"),
+        first: Some("6.9"),
         problem: "is a form with XFA or without appearances",
         broken: |v| {
             v.dict.contains_key(b"Fields") && (v.has(&[b"XFA"]) || v.is_true(b"NeedAppearances"))
         },
     },
     Rule {
-        clause: "6.5.1",
+        clause: Some("6.5.1"),
+        first: Some("6.6.1"),
         problem: "is JavaScript or another action that is not allowed",
         broken: |v| {
             v.is_action(&[
@@ -302,20 +325,130 @@ const RULES: &[Rule] = &[
         },
     },
     Rule {
-        clause: "6.5.2",
+        clause: Some("6.5.2"),
+        first: Some("6.6.2"),
         problem: "has actions run by events (/AA)",
         broken: |v| !v.stream && v.has(&[b"AA"]),
     },
     Rule {
-        clause: "6.10",
+        clause: Some("6.10"),
+        first: None,
         problem: "has alternate presentations or presentation steps",
         broken: |v| v.has(&[b"AlternatePresentations", b"PresSteps"]),
     },
+    Rule {
+        clause: None,
+        first: Some("6.4"),
+        problem: "is a graphics state with a soft mask, which is transparency",
+        broken: |v| {
+            v.is(b"Type", &[b"ExtGState"]) && v.has(&[b"SMask"]) && !v.is(b"SMask", &[b"None"])
+        },
+    },
+    Rule {
+        clause: None,
+        first: Some("6.4"),
+        problem: "is a graphics state with a blend mode, which is transparency",
+        broken: |v| {
+            v.is(b"Type", &[b"ExtGState"])
+                && v.has(&[b"BM"])
+                && !v.is(b"BM", &[b"Normal", b"Compatible"])
+        },
+    },
+    Rule {
+        clause: None,
+        first: Some("6.4"),
+        problem: "is a graphics state with an opacity below 1, which is transparency",
+        broken: |v| {
+            v.is(b"Type", &[b"ExtGState"])
+                && [&b"CA"[..], b"ca"].iter().any(|k| {
+                    v.get(k)
+                        .and_then(|a| a.as_f64())
+                        .is_some_and(|a| (a - 1.0).abs() > 1e-6)
+                })
+        },
+    },
+    Rule {
+        clause: None,
+        first: Some("6.4"),
+        problem: "is an image with a soft mask, which is transparency",
+        broken: |v| v.stream && v.has(&[b"SMask"]),
+    },
+    Rule {
+        clause: None,
+        first: Some("6.4"),
+        problem: "is a transparency group",
+        broken: |v| v.is(b"S", &[b"Transparency"]) && !v.is(b"Type", &[b"StructElem"]),
+    },
+    Rule {
+        clause: None,
+        first: Some("6.1.11"),
+        problem: "is or holds an attachment, which PDF/A-1 does not allow",
+        broken: |v| v.has(&[b"EF", b"EmbeddedFiles"]),
+    },
+    Rule {
+        clause: None,
+        first: Some("6.1.13"),
+        problem: "has optional content (layers)",
+        broken: |v| v.has(&[b"OCProperties"]),
+    },
+    Rule {
+        clause: None,
+        first: Some("6.5.2"),
+        problem: "is an annotation of a kind PDF/A-1 does not have",
+        broken: |v| {
+            v.is(b"Type", &[b"Annot"])
+                && !v.is(
+                    b"Subtype",
+                    &[
+                        b"Text",
+                        b"Link",
+                        b"FreeText",
+                        b"Line",
+                        b"Square",
+                        b"Circle",
+                        b"Highlight",
+                        b"Underline",
+                        b"Squiggly",
+                        b"StrikeOut",
+                        b"Stamp",
+                        b"Ink",
+                        b"Popup",
+                        b"Widget",
+                        b"PrinterMark",
+                        b"TrapNet",
+                    ],
+                )
+        },
+    },
+    Rule {
+        clause: None,
+        first: Some("6.1.1"),
+        problem: "is an OpenType font file or a JPEG 2000 image, which PDF 1.4 does not have",
+        broken: |v| {
+            v.stream && (v.is(b"Subtype", &[b"OpenType"]) || v.filtered_by(&[b"JPXDecode"]))
+        },
+    },
+    Rule {
+        clause: None,
+        first: Some("6.3.5"),
+        problem: "is a subset of a CID font without the list of its glyphs (/CIDSet)",
+        broken: |v| {
+            v.is(b"Subtype", &[b"CIDFontType0", b"CIDFontType2"])
+                && v.name(b"BaseFont").is_some_and(|n| n.get(6) == Some(&b'+'))
+                && v.get(b"FontDescriptor")
+                    .is_some_and(|d| d.as_dict().is_some_and(|d| !d.contains_key(b"CIDSet")))
+        },
+    },
 ];
 
-/// The longest string and name allowed, in bytes (6.1.13).
-const MAX_STRING: usize = 32767;
+/// The longest name allowed, in bytes.
 const MAX_NAME: usize = 127;
+
+/// What the limits of an implementation (Annex C of PDF 1.4) allow in part
+/// 1: entries of an array, of a dictionary, and the size of a real.
+const MAX_ARRAY: usize = 8191;
+const MAX_DICT: usize = 4095;
+const MAX_REAL: f64 = 32767.0;
 
 impl Document {
     /// The PDF/A profile the document's XMP metadata claims, if it is one
@@ -329,7 +462,8 @@ impl Document {
     ///
     /// While this document claims a profile set here, it is saved only if
     /// [`pdfa_violations`](Self::pdfa_violations) finds nothing and the
-    /// save options are allowed (no encryption, PDF 1.7) and there is an
+    /// save options are allowed (no encryption, PDF 1.7; for part 1 those of
+    /// [`SaveOptions::for_pdfa`]) and there is an
     /// output intent with a colour profile, since nothing here can tell that
     /// the pages do without: otherwise saving is [`Error::NotPdfA`]. That catches edits made after the claim. A
     /// document opened with a claim is not held to it.
@@ -352,12 +486,19 @@ impl Document {
 
     /// What in the document's objects `profile` forbids: content kept in
     /// other files, fonts not embedded, JavaScript and other actions,
-    /// hidden annotations and attachments the part does not take. Page
+    /// hidden annotations and attachments the part does not take, and in
+    /// part 1 transparency. Page
     /// content is not read, so nothing found is not proof, and a font that
     /// is there but draws nothing, which PDF/A lets be, is reported.
     pub fn pdfa_violations(&self, profile: PdfA) -> Result<Vec<Violation>> {
         let store = self.store();
         let mut found = Vec::new();
+        let part1 = profile.part() == 1;
+        let (tagging, limits, longest) = if part1 {
+            ("6.8", "6.1.12", 65535)
+        } else {
+            ("6.7", "6.1.13", 32767)
+        };
         let mut report = |clause, element: String, problem: &str| {
             found.push(Violation {
                 clause,
@@ -366,7 +507,7 @@ impl Document {
             });
         };
         if profile.needs_tags() && !self.is_tagged() {
-            report("6.7", "the document".into(), "is not tagged");
+            report(tagging, "the document".into(), "is not tagged");
         }
 
         // Every object reachable, each once. `at` is the object something
@@ -394,15 +535,23 @@ impl Document {
                     continue;
                 }
                 Object::Array(items) => {
+                    if part1 && items.len() > MAX_ARRAY {
+                        report(limits, named(at), "has an array of over 8191 entries");
+                    }
                     stack.extend(items.into_iter().map(|i| (at, i)));
                     continue;
                 }
-                Object::String(s) if s.bytes.len() > MAX_STRING => {
-                    report("6.1.13", named(at), "has a string over 32767 bytes");
+                Object::String(s) if s.bytes.len() > longest => {
+                    let problem = format!("has a string over {longest} bytes");
+                    report(limits, named(at), &problem);
                     continue;
                 }
                 Object::Name(n) if n.as_bytes().len() > MAX_NAME => {
-                    report("6.1.13", named(at), "has a name over 127 bytes");
+                    report(limits, named(at), "has a name over 127 bytes");
+                    continue;
+                }
+                Object::Real(r) if part1 && r.abs() > MAX_REAL => {
+                    report(limits, named(at), "has a number beyond 32767");
                     continue;
                 }
                 Object::Dict(d) => (d, false),
@@ -415,9 +564,15 @@ impl Document {
                 stream,
             };
             for rule in RULES {
-                if (rule.broken)(&view) {
-                    report(rule.clause, named(at), rule.problem);
+                let clause = if part1 { rule.first } else { rule.clause };
+                if let Some(clause) = clause
+                    && (rule.broken)(&view)
+                {
+                    report(clause, named(at), rule.problem);
                 }
+            }
+            if part1 && dict.len() > MAX_DICT {
+                report(limits, named(at), "has over 4095 entries");
             }
             if let Some(files) = dict.get(b"AF") {
                 match store.resolve(files) {
@@ -427,7 +582,7 @@ impl Document {
                     _ => associated.extend(files.as_ref()),
                 }
             }
-            if view.has(&[b"EF"]) {
+            if !part1 && view.has(&[b"EF"]) {
                 if profile.part() == 2 {
                     report(
                         "6.8",
@@ -446,7 +601,7 @@ impl Document {
                     attached.push(at);
                 }
             }
-            if view.is(b"Type", &[b"EmbeddedFile"]) && !view.has(&[b"Subtype"]) {
+            if !part1 && view.is(b"Type", &[b"EmbeddedFile"]) && !view.has(&[b"Subtype"]) {
                 report(
                     "6.8",
                     named(at),
@@ -455,7 +610,7 @@ impl Document {
             }
             stack.extend(dict.iter().map(|(_, v)| (at, v.clone())));
             if dict.iter().any(|(k, _)| k.as_bytes().len() > MAX_NAME) {
-                report("6.1.13", named(at), "has a name over 127 bytes");
+                report(limits, named(at), "has a name over 127 bytes");
             }
         }
         for at in attached {
@@ -509,7 +664,21 @@ impl Document {
         if options.encryption.is_some() || (!full && self.is_encrypted()) {
             problems.push("the document is encrypted (6.1.3)".into());
         }
-        if full && options.version > Version::V1_7 {
+        if profile.part() == 1 {
+            if !full {
+                problems.push(
+                    "the document is saved incrementally, which keeps the file structure \
+                     it had (6.1.4)"
+                        .into(),
+                );
+            } else if options.object_streams || options.version > Version::new(1, 4) {
+                problems.push(
+                    "the document is PDF 1.4 without object streams only when saved with \
+                     SaveOptions::for_pdfa (6.1.4)"
+                        .into(),
+                );
+            }
+        } else if full && options.version > Version::V1_7 {
             problems.push(format!(
                 "the document is PDF {}, not 1.7 (6.1.2)",
                 options.version

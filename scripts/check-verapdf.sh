@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Have veraPDF check the PDFs the tests wrote as conforming. Each directory
-# of target/tmp/verapdf is a flavour (ua1, 2b, 3a ...): its pass-*.pdf must
+# of target/tmp/verapdf is a flavour (ua1, 1b, 2b, 3a ...): its pass-*.pdf must
 # pass it, and its fail-*.pdf must not, so that a check that passes
 # everything is noticed.
 #
@@ -11,7 +11,7 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 dir="$root/target/tmp/verapdf"
 image="docker.io/verapdf/cli:${VERAPDF_VERSION:-v1.30.4}"
-flavours="${*:-ua1 2b 2u 2a 3b 3u 3a}"
+flavours="${*:-ua1 1b 1a 2b 2u 2a 3b 3u 3a}"
 
 engine=""
 if ! type -P verapdf >/dev/null; then
