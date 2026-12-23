@@ -78,6 +78,10 @@ versioning: [SemVer](https://semver.org/).
   poppler and qpdf; the writer fuzz target sets them.
 
 ### Changed
+- **Breaking, otf-pdf-write:** moved to 2D-Engine 0.6, Fonts 0.9 and
+  Pixels 0.9, whose types are in the API: `add_font` takes the 0.9 `Font`,
+  `add_scene` the 0.6 `Scene`, `add_image` the 0.9 `Image`. The tree holds
+  one copy of each otf crate; `otf-compress` 0.2 is gone.
 - **otf-pdf-syntax, otf-pdf-doc:** `Error` has a new variant, `NotPdfA`, and
   `AttachmentOptions` and `Attachment` a new field, `relationship`. Code
   that matches or builds them in full needs the addition.

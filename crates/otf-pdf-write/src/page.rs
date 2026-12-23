@@ -7,7 +7,7 @@ use otf_2d_engine_color::{BlendMode, BlendSpace, ColorSpace, ProcessColor, linea
 use otf_2d_engine_geom::{Affine, Path, Rect};
 use otf_2d_engine_scene::{
     BoxShadow, Cap, ClipElement, DrawItem, FillRule, Glyph, GlyphRunView, ImageRef, Join,
-    OverprintMode, Paint, PaintColor, ResolvedScene, Sampling, StrokeView,
+    OverprintMode, Paint, PaintColor, ResolvedScene, Sampling, StrokeView, TextRenderMode,
 };
 use otf_pdf_syntax::{Dict, Name, Object, PdfString};
 
@@ -253,27 +253,39 @@ impl<'w> PageWriter<'w> {
                     alpha,
                     clip,
                     bounds,
+                    isolated,
+                    knockout,
+                    masked,
+                    mask,
+                    shadows,
                     ..
                 } => {
                     check_blend(blend)?;
+                    if isolated || knockout || masked || mask.is_some() || !shadows.is_empty() {
+                        return Err(Error::Unsupported(
+                            "isolated, knockout, masked and shadowed layers",
+                        ));
+                    }
                     let own = clip.own();
                     if alpha >= 1.0 {
                         current.op(b"q", Vec::new());
                         if let Some(own) = own {
-                            apply_clip(&mut current, own);
+                            apply_clip(&mut current, own)?;
                         }
                         // Its items keep writing to this stream; the entry
                         // only marks where the matching `Q` goes.
                         stack.push((Content::default(), Layer::Inline));
                     } else {
-                        let clip = own.map(|c| match c {
-                            ClipElement::Rect(r) => ClipOwned::Rect(r),
-                            ClipElement::Path { path, transform } => {
+                        let clip = match own {
+                            None => None,
+                            Some(ClipElement::Rect(r)) => Some(ClipOwned::Rect(r)),
+                            Some(ClipElement::Path { path, transform }) => {
                                 let mut p = Content::default();
                                 p.path(path.elements(), transform);
-                                ClipOwned::Path(p)
+                                Some(ClipOwned::Path(p))
                             }
-                        });
+                            Some(ClipElement::Text(_)) => return Err(TEXT_CLIP),
+                        };
                         let form = self.stream();
                         let parent = std::mem::replace(&mut current, form);
                         stack.push((
@@ -376,6 +388,7 @@ impl<'w> PageWriter<'w> {
             Paint::Image { .. } => {
                 return Err(Error::Unsupported("image paints on strokes and text"));
             }
+            Paint::Pattern { .. } => return Err(Error::Unsupported("tiling patterns")),
             _ => {
                 let placement = Placement {
                     transform,
@@ -596,6 +609,9 @@ impl<'w> PageWriter<'w> {
         paint: &Paint,
         overprint: Option<OverprintMode>,
     ) -> Result<()> {
+        if run.mode() != TextRenderMode::Fill {
+            return Err(Error::Unsupported("text render modes"));
+        }
         let handle = run.font();
         let face = self.fonts.face(handle, run.variations())?;
         let glyphs: Vec<Glyph> = run.glyphs().collect();
@@ -912,8 +928,11 @@ fn stroke_style(content: &mut Content, style: &StrokeView<'_>) {
     }
 }
 
-fn apply_clip(content: &mut Content, clip: ClipElement<'_>) {
+const TEXT_CLIP: Error = Error::Unsupported("clips to text");
+
+fn apply_clip(content: &mut Content, clip: ClipElement<'_>) -> Result<()> {
     match clip {
+        ClipElement::Text(_) => return Err(TEXT_CLIP),
         ClipElement::Rect(r) => clip_rect(content, r),
         ClipElement::Path { path, transform } => {
             content.path(path.elements(), transform);
@@ -921,6 +940,7 @@ fn apply_clip(content: &mut Content, clip: ClipElement<'_>) {
             content.op(b"n", Vec::new());
         }
     }
+    Ok(())
 }
 
 fn clip_rect(content: &mut Content, r: Rect) {

@@ -50,24 +50,22 @@ otf-pdf = { version = "0.5.0", path = "crates/otf-pdf" }
 # Fonts, from the ecosystem's font project (D34): it is the only project that
 # pins Fontations and HarfRust, so a build linking PDF, 2D-Engine and Pixels
 # carries one `read-fonts`. Each crate picks the `otf-fonts-*` parts it needs.
-otf-fonts-core = "0.7.0"
-otf-fonts-subset = "0.7.0"
-otf-fonts-shape = "0.7.0"
+otf-fonts-core = "0.9.0"
+otf-fonts-subset = "0.9.0"
+otf-fonts-shape = "0.9.0"
 # Tests only: shaping and layout to build text, and fonts to build it with.
-# Without the default `woff` feature: nothing here reads WOFF, and
-# otf-fonts-woff 0.7 pins otf-compress 0.2, a second copy beside ours (0.3).
-otf-fonts = { version = "0.7.0", default-features = false, features = ["layout", "complex-scripts"] }
-otf-fonts-bundled = "0.7.0"
+otf-fonts = "0.9.0"
+otf-fonts-bundled = "0.9.0"
 
 # Scenes, from the ecosystem's 2D engine (D35): creation writes what they
 # describe. The engine owns drawing; this project owns the PDF.
-otf-2d-engine-geom = "0.4.0"
-otf-2d-engine-color = "0.4.0"
-otf-2d-engine-scene = "0.4.0"
+otf-2d-engine-geom = "0.6.0"
+otf-2d-engine-color = "0.6.0"
+otf-2d-engine-scene = "0.6.0"
 # Box shadow masks (D49): the function the CPU renderer evaluates.
-otf-2d-engine-raster = "0.4.0"
+otf-2d-engine-raster = "0.6.0"
 # Tests only: the reference render shadows are compared with.
-otf-2d-engine-cpu = "0.4.0"
+otf-2d-engine-cpu = "0.6.0"
 
 # Crypto (RustCrypto). Same versions as es-runtime's workspace (D3): the
 # `cipher` 0.4 generation for block/stream ciphers and `digest` 0.11 for
@@ -91,7 +89,7 @@ rc4 = "0.1.0"
 otf-compress = { version = "0.3.0", default-features = false }
 
 # Images (from Phase 6), from crates.io (D14).
-otf-pixels = { version = "0.8.0", default-features = false }
+otf-pixels = { version = "0.9.0", default-features = false }
 
 [workspace.lints.rust]
 missing_docs = "deny"
