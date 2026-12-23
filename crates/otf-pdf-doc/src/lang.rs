@@ -40,8 +40,9 @@ fn digits(s: &str, len: usize) -> bool {
     s.len() == len && s.bytes().all(|b| b.is_ascii_digit())
 }
 
-/// Whether `tag` is a well-formed BCP 47 language tag, case ignored.
-pub(crate) fn is_well_formed(tag: &str) -> bool {
+/// Whether `tag` is a well-formed BCP 47 language tag (RFC 5646), such as
+/// `en-GB` or `ta`, case ignored. Subtags are not looked up in the registry.
+pub fn is_well_formed(tag: &str) -> bool {
     if !tag.is_ascii() {
         return false;
     }

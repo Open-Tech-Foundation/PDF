@@ -6,7 +6,10 @@
 //! annotations go on their pages, and bookmarks become the outline through
 //! [`Document::set_outlines`](otf_pdf_doc::Document::set_outlines).
 
+use std::collections::BTreeMap;
+
 use otf_2d_engine_geom::{Point, Rect};
+use otf_pdf_doc::encode_text_string;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, PdfString};
 
 use crate::{Error, Result};
@@ -26,6 +29,10 @@ pub enum Target {
         /// scene units; `None` shows the whole page.
         at: Option<Point>,
     },
+    /// A destination added with
+    /// [`PdfWriter::add_named_destination`](crate::PdfWriter::add_named_destination),
+    /// by name.
+    Named(String),
 }
 
 impl Target {
@@ -42,6 +49,11 @@ impl Target {
     /// A link to `at` on page `page`.
     pub fn page_at(page: usize, at: Point) -> Target {
         Target::Page { page, at: Some(at) }
+    }
+
+    /// A link to the destination named `name`.
+    pub fn named(name: impl Into<String>) -> Target {
+        Target::Named(name.into())
     }
 }
 
@@ -83,6 +95,8 @@ pub(crate) struct Link {
     pub page: usize,
     pub area: Rect,
     pub target: Target,
+    /// The ID of the `Link` element it is in, if it was given one.
+    pub tag: Option<String>,
 }
 
 /// How a page's scene units map to its PDF space.
@@ -122,9 +136,74 @@ pub(crate) fn check_area(area: Rect) -> Result<()> {
     }
 }
 
-/// The destination array or action for `target`, given each page's object
-/// and space.
-pub(crate) fn resolve(target: &Target, pages: &[ObjId], spaces: &[PageSpace]) -> Result<Resolved> {
+/// A named destination waiting for its page objects.
+#[derive(Debug, Clone)]
+pub(crate) struct Destination {
+    pub page: usize,
+    pub at: Option<Point>,
+}
+
+/// What targets are resolved against once the pages are written.
+pub(crate) struct Places<'a> {
+    /// Each page's object.
+    pub pages: &'a [ObjId],
+    /// How each page's scene units map to it.
+    pub spaces: &'a [PageSpace],
+    /// The document's named destinations.
+    pub names: &'a BTreeMap<String, Destination>,
+}
+
+/// The name tree's entries for `places`' named destinations.
+pub(crate) fn destinations(places: &Places<'_>) -> Result<Vec<(Vec<u8>, Object)>> {
+    places
+        .names
+        .iter()
+        .map(|(name, d)| {
+            let dest = explicit(d.page, d.at, places)?;
+            Ok((encode_text_string(name), dest))
+        })
+        .collect()
+}
+
+/// `/OpenAction` for `target`: a destination array, or a `GoTo` action for
+/// a named one, as the entry takes no bare name.
+pub(crate) fn open_action(target: &Target, places: &Places<'_>) -> Result<Object> {
+    Ok(match resolve(target, places)? {
+        Resolved::Dest(Object::String(name)) => {
+            let mut action = Dict::new();
+            action.insert("Type", Name::from("Action"));
+            action.insert("S", Name::from("GoTo"));
+            action.insert("D", Object::String(name));
+            Object::Dict(action)
+        }
+        Resolved::Dest(dest) => dest,
+        Resolved::Action(action) => Object::Dict(action),
+    })
+}
+
+/// The explicit destination array for `at` on page `page`.
+fn explicit(page: usize, at: Option<Point>, places: &Places<'_>) -> Result<Object> {
+    let (Some(id), Some(space)) = (places.pages.get(page), places.spaces.get(page)) else {
+        return Err(Error::InvalidPage(page));
+    };
+    Ok(Object::Array(match at {
+        Some(p) if p.x.is_finite() && p.y.is_finite() => {
+            let (x, y) = space.point(p);
+            vec![
+                Object::Ref(*id),
+                Object::Name(Name::from("XYZ")),
+                Object::Real(x),
+                Object::Real(y),
+                Object::Null,
+            ]
+        }
+        Some(_) => return Err(Error::InvalidLink("a link point must be finite")),
+        None => vec![Object::Ref(*id), Object::Name(Name::from("Fit"))],
+    }))
+}
+
+/// The destination or action for `target`.
+pub(crate) fn resolve(target: &Target, places: &Places<'_>) -> Result<Resolved> {
     match target {
         Target::Uri(uri) => {
             let mut action = Dict::new();
@@ -133,32 +212,21 @@ pub(crate) fn resolve(target: &Target, pages: &[ObjId], spaces: &[PageSpace]) ->
             action.insert("URI", Object::String(PdfString::literal(ascii_uri(uri))));
             Ok(Resolved::Action(action))
         }
-        Target::Page { page, at } => {
-            let (Some(id), Some(space)) = (pages.get(*page), spaces.get(*page)) else {
-                return Err(Error::InvalidPage(*page));
-            };
-            let dest = match at {
-                Some(p) if p.x.is_finite() && p.y.is_finite() => {
-                    let (x, y) = space.point(*p);
-                    vec![
-                        Object::Ref(*id),
-                        Object::Name(Name::from("XYZ")),
-                        Object::Real(x),
-                        Object::Real(y),
-                        Object::Null,
-                    ]
-                }
-                Some(_) => return Err(Error::InvalidLink("a link point must be finite")),
-                None => vec![Object::Ref(*id), Object::Name(Name::from("Fit"))],
-            };
-            Ok(Resolved::Dest(Object::Array(dest)))
+        Target::Page { page, at } => Ok(Resolved::Dest(explicit(*page, *at, places)?)),
+        Target::Named(name) => {
+            if !places.names.contains_key(name) {
+                return Err(Error::UnknownDestination(name.clone()));
+            }
+            Ok(Resolved::Dest(Object::String(PdfString::literal(
+                encode_text_string(name),
+            ))))
         }
     }
 }
 
 /// A target, resolved.
 pub(crate) enum Resolved {
-    /// `/Dest`: a page in this document.
+    /// `/Dest`: a page in this document, or a named destination.
     Dest(Object),
     /// `/A`: an action.
     Action(Dict),
@@ -189,13 +257,12 @@ pub(crate) fn annotation(page: ObjId, rect: [f64; 4], target: Resolved) -> Dict 
 /// The outline items for `bookmarks`.
 pub(crate) fn outline(
     bookmarks: &[Bookmark],
-    pages: &[ObjId],
-    spaces: &[PageSpace],
+    places: &Places<'_>,
 ) -> Result<Vec<otf_pdf_doc::OutlineItem>> {
     bookmarks
         .iter()
         .map(|b| {
-            let (dest, action) = match resolve(&b.target, pages, spaces)? {
+            let (dest, action) = match resolve(&b.target, places)? {
                 Resolved::Dest(dest) => (Some(dest), None),
                 Resolved::Action(action) => (None, Some(action)),
             };
@@ -205,7 +272,7 @@ pub(crate) fn outline(
                 dest,
                 action,
                 open: b.open,
-                children: outline(&b.children, pages, spaces)?,
+                children: outline(&b.children, places)?,
                 extra: Dict::new(),
             })
         })
@@ -273,8 +340,13 @@ mod tests {
             scale: 1.0,
             height: 50.0,
         }];
+        let places = Places {
+            pages: &pages,
+            spaces: &spaces,
+            names: &BTreeMap::new(),
+        };
         let Resolved::Dest(Object::Array(dest)) =
-            resolve(&Target::page_at(0, Point::new(3.0, 10.0)), &pages, &spaces).unwrap()
+            resolve(&Target::page_at(0, Point::new(3.0, 10.0)), &places).unwrap()
         else {
             panic!("not a destination");
         };
@@ -291,7 +363,7 @@ mod tests {
             (Object::Real(3.0), Object::Real(40.0))
         );
         assert!(matches!(
-            resolve(&Target::page(1), &pages, &spaces),
+            resolve(&Target::page(1), &places),
             Err(Error::InvalidPage(1))
         ));
     }

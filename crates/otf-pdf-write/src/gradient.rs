@@ -70,6 +70,9 @@ pub(crate) struct Placement {
     pub base: Affine,
     /// The page in scene units: what a repeating gradient must cover.
     pub page: Rect,
+    /// In a luminosity mask, stops are drawn as their luminance: whether
+    /// the scene blends in sRGB (D56).
+    pub gray: Option<bool>,
 }
 
 /// Writes `paint`, a gradient, for drawing at `placement`.
@@ -102,7 +105,13 @@ pub(crate) fn gradient(
         ),
         _ => return Err(Error::Unsupported("a paint that is not a gradient")),
     };
-    let stops: Vec<ColorStop> = resolved.stops(stops).collect();
+    let stops: Vec<ColorStop> = resolved
+        .stops(stops)
+        .map(|stop| match placement.gray {
+            Some(srgb) => ColorStop::new(stop.offset, crate::page::luminance(stop.color, srgb)),
+            None => stop,
+        })
+        .collect();
     let Some(last) = stops.last() else {
         return Err(Error::Unsupported("a gradient without stops"));
     };
@@ -292,6 +301,11 @@ impl Geometry {
         }
         let first = low.floor();
         let last = high.ceil().max(first + 1.0);
+        // So far from the page that its periods cannot be told apart.
+        const FAR: f64 = 4_503_599_627_370_496.0; // 2^52
+        if first.abs() > FAR || last.abs() > FAR {
+            return Err(Error::Unsupported("a gradient the page cannot place"));
+        }
         if last - first > MAX_PERIODS {
             return Err(Error::Unsupported(
                 "a gradient repeating more than 4096 times across the page",
@@ -781,6 +795,7 @@ mod tests {
             transform: Affine::IDENTITY,
             base: Affine::IDENTITY,
             page: Rect::new(-5.0, 0.0, 95.0, 50.0),
+            gray: None,
         };
         let c = g.coverage(Extend::Repeat, &placement).unwrap();
         assert_eq!(c.domain, [-1.0, 10.0]);
@@ -791,6 +806,14 @@ mod tests {
             end: Point::new(0.001, 0.0),
         };
         assert!(tiny.coverage(Extend::Repeat, &placement).is_err());
+        // So is one so far away that its periods are beyond counting.
+        for x in [1e20, -1e300] {
+            let far = Placement {
+                transform: Affine::translate(otf_2d_engine_geom::Vec2::new(x, 0.0)),
+                ..placement
+            };
+            assert!(g.coverage(Extend::Repeat, &far).is_err());
+        }
         // Padding needs no coverage.
         let c = g.coverage(Extend::Pad, &placement).unwrap();
         assert_eq!(c.domain, [0.0, 1.0]);
@@ -803,6 +826,7 @@ mod tests {
             transform: Affine::IDENTITY,
             base: Affine::IDENTITY,
             page: Rect::new(0.0, 0.0, 100.0, 100.0),
+            gray: None,
         };
         let outside = Geometry::Radial {
             center: Point::new(50.0, 50.0),

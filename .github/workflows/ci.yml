@@ -103,9 +103,20 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils
+      - run: sudo apt-get update && sudo apt-get install -y qpdf poppler-utils ghostscript
       - uses: ./.github/actions/setup-tsr
       - run: tsr accept
+
+  verapdf:
+    name: PDF/UA and PDF/A with veraPDF
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: ./.github/actions/setup-tsr
+      # The runner's own container engine runs veraPDF's pinned image.
+      - run: tsr verapdf
 
   fuzz:
     name: fuzz

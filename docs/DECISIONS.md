@@ -296,3 +296,89 @@ The six reading targets fuzz what a PDF file feeds us. The writer's inputs are t
 - **A linear-light scene** is written as before, with no page group and its forms' groups naming no space. Its translucency renders as encoded-sRGB mixing in viewers (153 where the engine gives 203), the difference D-62 leaves to the writer. Writing linear light faithfully would need every translucent region rasterized; a caller who wants the browser's result declares sRGB.
 - The group is the page's: a document can mix pages of either space.
 - Checked with poppler's Splash and Cairo (153 ± 1 for 60% white over black in both spaces, with the engine at 153 and 203), the groups' presence for each kind of transparency and its absence otherwise, and byte-identical output for opaque pages. The writer fuzz target sets either space.
+
+## D51: Page labels, destinations and how a document opens
+The catalog's entries for numbering, addressing and opening a document were missing from creation. They live in `otf-pdf-doc` as typed setters and readers on `Document`, so an existing file can be edited too, and `PdfWriter` exposes the same types, because pages, and so destinations, are known there by index and scene units.
+- **`PdfWriter` checks what it can at once and the rest in `finish`,** as bookmarks do (D41): a destination or label may name a page not added yet. A missing page or name is an error, not a dead link.
+- **Named destinations** go in the `/Names /Dests` name tree, keyed by the name as a text string. A name added twice is refused: links already made to it would silently go elsewhere. On a `Document`, adding a name replaces it, in the old `/Dests` dictionary too.
+- **The open action** is a place in the document. The writer refuses a URI: opening a file should not open a web page. `Document::set_open_action` takes any action, for callers who edit files.
+- **Page labels** always cover page 0, as the tree must; pages before the first range given are numbered from 1. They go by index and do not follow pages moved later.
+- **Reading is lenient:** an unknown name or a wrong type is as if absent. A label's number is written in digits past 9 999 in Roman numerals or 100 letters, so a hostile start value cannot ask for millions of characters.
+- **Viewer preferences** at their default are not written, and entries `ViewerPreferences` does not cover are kept.
+- Checked by reading back, `pdfinfo -dests`, `qpdf --check`, and poppler-glib (labels, page mode and layout, print scaling, duplex, finding a destination). poppler-glib does not report the other preferences, so those are checked by our reader only.
+
+## D52: The structure tree as a tree of values
+Tagged PDF (Phase 7) needs the logical structure read, edited and written. `Document::structure` and `set_structure` treat it as `outlines` and `set_outlines` treat bookmarks: a tree of plain values read whole and written whole, so nothing that indexes it can fall out of step.
+- **One writer.** The parent tree, the ID tree, `/MarkInfo` and the `/StructParent(s)` keys are derived from the tree in `set_structure` alone. `PdfWriter` builds the same `StructureElement`s and calls it, so created and edited files are tagged by the same code.
+- **Editing keeps what it does not know.** An element keeps its object, so a bookmark's `/SE` still finds it. Entries without a field stay in `extra`; other attributes stay beside the table ones that have fields. The root's `/RoleMap` and `/ClassMap` stay, as do owners' keys in the parent tree, so untouched pages are not rewritten.
+- **Reading is lenient, writing is not.** A cycle or an element met twice is read once, and wrong types are skipped. Two elements with one `/ID`, an element without a role, and an annotation in two elements are refused. An empty `/ID`, which real files carry, is kept and not indexed.
+- **Limits:** nesting by `max_depth`, count by `max_objects`, and an `/MCID` over 2²⁰ is refused when writing, as the parent tree's arrays are as long as the highest one.
+- Page edits do not touch the tree: elements of a deleted page stay until the caller edits them out.
+- Checked on the external corpus (`corpus/baseline/structure.txt`): all 3,842 files read, and each tree is the same after being written back, but for one test file whose fault is a repeated ID.
+
+## D53: Tagged PDF from content tags
+Amends D37's tags. A scene's content tags (2D-Engine D-65) become the document's structure tree. A document is tagged when any of its scenes has a tag with a role (or with alternate text or a language, which makes a `Span`); one without is written byte for byte as before.
+- **One root.** Every element is under one `Document`, in the order drawn, pages in order. A `Document` tag at the top of a page is that root, not another.
+- **IDs join.** A tag whose ID an earlier one had continues that element, on the same page or a later one: a paragraph over a page break is one `P`, a table one `Table`. The ID is written as the element's `/ID`. The same ID with another role is a mistake and refused. An ID with no role is SVG's and transparent.
+- **Marked content is flat.** Each sequence belongs to the innermost element and ends at the next tag or layer boundary. Sequences are never nested, since an artifact inside content, or content inside an artifact, is forbidden. A translucent layer's form marks its own content (`/Stm` references), and its `Do` is in no sequence, as a form in one could not have content of other elements.
+- **Artifacts.** What is in no element is `/Artifact`: a page's background, an `Artifact` tag's content, all of an untagged page in a tagged document. So are shapes drawn directly in a grouping element (a table's rules, a section's background). Text or an image there is content, kept with that element.
+- **Roles** are PDF 1.7's standard types; others would need a role map to mean anything to a reader, so they are refused.
+- **What a tag cannot carry** is PDF's own and stays here rather than in the scene: `set_tag_attributes(id, …)` gives `/ActualText`, a title, scope and spans, by ID.
+- **Links** are annotations the scene does not know, so `add_tagged_link` names their `Link` tag. The description (`/Contents`) is the element's text. A link tied to none gets a `Link` element at the end of the document: reachable, but without a description.
+- **Refused scenes** change nothing: tags are checked before writing, and merged into the document once the page is written. Elements nest at most 200 deep, as readers (ours at 256) stop following beyond that.
+- Checked by reading back, `pdfinfo` (`Tagged: yes`, and `-struct-text` for the tree), `qpdf --check`, and that every painting operator is in exactly one sequence.
+
+## D54: PDF/UA-1 output
+`PdfWriter::set_ua_profile(UaProfile::Ua1)` writes a document that conforms, or none. `finish` checks every rule before building anything and returns all violations at once, each with the standard's clause and the element by role, ID and page. Nothing is put right silently: a missing title bar setting or a scope left out is an error, as the author must know what the document claims.
+- **Rules are data:** a table of clauses and checks with their parameters (`ua.rs`). PDF/UA-2 is another table over the same checks, with new checks where it asks for something new. What the writer always does (fonts embedded, tab order, artifacts, no nested sequences) has no rule.
+- **Where the standard is met by more than one means,** any passes: a figure's `/Alt` or `/ActualText`. An empty alternate text is a violation that says to tag a decoration as an artifact.
+- **Stricter than veraPDF:** a table must have a header cell, and every `TH` a scope. veraPDF cannot tell a table without headers from one whose headers are mistagged; we would rather ask. `/Headers` is not offered, so a table too irregular for scopes cannot be written yet.
+- **Set on the writer:** title and language are rules, so `set_info` and `set_lang` exist there too. Changing them on the finished `Document` is the caller's to answer for.
+- **Unicode for every glyph.** Tamil and other clusters carry their text in `/ActualText`, and their parts had no `ToUnicode` entry on purpose, since text extractors would read it twice. PDF/UA wants an entry for each. So under the profile every glyph without text of its own is drawn under an `/ActualText`, which replaces it, and `ToUnicode` gets a stand-in: the character the font has it for, else the cluster's text for its first base, else a zero-width space. Text still extracts once, through our extractor and `pdftotext`. This changes how pages are written, so the profile is set before the first page.
+- A glyph without source text, or `.notdef`, is a violation naming its element, artifacts included.
+- **The claim** (`pdfuaid:part`) is in the XMP packet, and `set_info` keeps it (D23). `Document::set_pdfua_part` makes the claim alone, without checks, for callers who edit files.
+- **veraPDF** (`tsr verapdf`, its own CI job, image pinned at 1.30.4) finds no failure in a two-page sample in Tamil and English with every kind of content and element. A document that only claims to conform must fail, so a check that passes everything is noticed. Taking the stand-ins out makes the sample fail 7.21.7.
+- Software checks only this much. Whether alternate text says what a figure shows, and whether the order drawn is the order to read, takes a person.
+
+## D55: PDF/A-2 and PDF/A-3 output
+`PdfWriter::set_pdfa_profile(PdfA)` writes PDF/A-2 or -3 at level B, U or A, alone or with PDF/UA-1 (D54). As there, a document conforms or is refused with every violation listed, and the rules are data.
+- **Two places check.** The writer checks what only it sees: colours, glyphs, tags, page sizes, how deep `q` nests. `Document::pdfa_violations` audits objects, with a table of clauses and tests of one dictionary.
+- **The finished document is held to its claim.** After `finish` a caller can still attach files, set actions or ask for encryption, so `save` runs the audit again and refuses with `Error::NotPdfA`. Only a claim made in the session holds: a file opened with a claim saves as before, since it was not our claim. `set_pdfa(None)` lifts it.
+- **Colour.** The output intent is sRGB, which covers DeviceRGB and DeviceGray. It does not cover DeviceCMYK, so CMYK ink, a CMYK JPEG and a spot colour's CMYK alternate are refused rather than converted. A CMYK output intent needs a press profile, whose licence is the caller's: not offered yet.
+- **The ICC profile is ours** (`icc.rs`, under 700 bytes): built from the published primaries and curve of IEC 61966-2-1, so no licence comes with it. No sibling project makes one.
+- **Interpolation.** PDF/A forbids `/Interpolate`. Shadow masks and smooth images are written without it under the profile, so a viewer chooses how to scale them. This is the one thing the profile changes in how a page may look.
+- **Unicode** (levels U and A) uses D54's stand-ins. Level A refuses private-use characters, which would need an `/ActualText` that says what they mean.
+- **PDF/A and PDF/UA together:** PDF/A does not know the PDF/UA identification, so the XMP packet describes its schema.
+- **Attachments.** PDF/A-2 takes only PDF/A files, which we cannot validate, so it takes none. PDF/A-3 takes any that say how they relate to the document (`AttachmentOptions::relationship`) and have a MIME type. Factur-X builds on this.
+- **Links** get the Print flag, as every annotation must.
+- **The audit** reads no page content. It reports a font that is not embedded even if nothing is drawn with it, which the standard lets be: 8 of veraPDF's conforming files, listed in `corpus/baseline/pdfa.txt`. It finds nothing in any other conforming file of parts 2 and 3 there, and where it reports a non-conforming file its clause numbers agree with the file's.
+- Checked with veraPDF (`tsr verapdf`): the D54 sample at all six profiles, one file that is PDF/A-2a and PDF/UA-1 at once, a plain untagged page, and an attachment in PDF/A-3b, with no failure. The same samples without their output intent must fail.
+
+## D56: Blend modes, groups, soft masks, text modes and patterns
+2D-Engine 0.6 scenes say these things in PDF's own terms, so each is written as PDF has it, not flattened.
+- **Layers.** A layer is a transparency group when it has opacity, a blend mode, a mask or shadows, is isolated or knockout, or is an element of a knockout group. Any other is `q`, its clip and `Q`, as before. The group's space is D50's: `DeviceRGB` for an sRGB scene, none named for a linear-light one.
+- **Knockout.** In a knockout group each draw replaces the last by its shape. A fill and stroke in two passes is therefore put in one form, and a shadow's density is marked as shape (`/AIS`) with its colour's opacity in a form inside. poppler blends wrongly inside a knockout group that is not isolated, in both backends, so that case is compared with Ghostscript, which agrees with the engine exactly.
+- **Luminosity masks.** The engine weighs colours by Rec. 709 over black; PDF's weights for `DeviceRGB` are 0.30, 0.59 and 0.11. So in such a mask solids and gradient stops are written as the grey of their luminance, in a `DeviceGray` group. Two cases keep PDF's weights: images with colour, and a mask with a blend mode in it, which needs its colours.
+- **Text modes.** `Tr` 0 to 7. Fill and stroke are one `Tr 2` only if the stroke is opaque; PDF knocks the fill out under a translucent one where the engine paints over it, so then it is two passes. Emboldened text widens its fill with a stroke, so its outline is a second pass as well.
+- **Text clips.** The run that asks for the clip clips as it is drawn (`Tr` 4 to 7) if it is one opaque run and the layer follows at once. Otherwise the clip shows its runs again in one text object in `Tr 7`. PDF clips to a glyph's own outline, so emboldened text clips through an alpha mask of its drawing.
+- **Text is read once.** Any second showing has an empty `/ActualText`, and in a tagged document is an artifact.
+- **Patterns** are `PatternType 1`, `PaintType 1`. An uncoloured pattern is written in its paint's colour rather than as `PaintType 2`: it may paint with opacity and shadows, and the same pattern in one colour is written once in a document. A cell with a blend mode is an isolated group, as in the engine. A pattern under a singular transform is refused.
+- **Not isolated from the page.** The page group is isolated, so a blend over bare page sees nothing, as in the engine on a transparent target.
+- **Checked** against 2D-Engine's CPU render away from edges (where antialiasing differs by reader): blend modes, groups, text modes, patterns and masks within 2 codes in Cairo or Ghostscript; Splash within 4 for blends and 2 for text modes and masks, and 28 at a thin join of a patterned letter. Text clips differ by up to 13 on the rims of letters. The scenes are read back, and `qpdf --check` is clean.
+- The writer fuzz target draws all of it. It had been refusing nearly all its pages, whose size it read after the input had run out; it now finishes documents, and `scripts/fuzz.sh` starts it from long seeded inputs.
+
+## D57: Drop shadows of any shape
+A layer's shadows (2D-Engine D-110) are blurs of whatever it draws. They go the way of box shadows (D49): the density as a `DeviceGray` image in a luminosity soft mask, the colour filled under it.
+- **The engine renders the density.** The layer is recorded into a scene of its own with one black shadow and drawn by `otf-2d-engine-cpu`, with the layer moved out of the window so that the shadow alone is in it. The CPU renderer is thereby a dependency of `otf-pdf-write`. A second blur here could disagree with the engine's; a function in the engine giving a layer's shadow mask would make the recording unnecessary.
+- **Order.** The shadows and then the content are one group with the layer's opacity and blend; the clip and mask are the content's, and a shadow leaves them. The content stays vectors and text.
+- **Tags.** A shadow is an artifact.
+- **Limits** are D49's and cover shadows in patterns. The window is known before drawing: glyphs and images are measured, since a scene knows neither's size.
+- **Checked:** within 6 codes of the engine away from edges in Cairo at 96 dpi. At 192 dpi, enlarging the 150 dpi mask, thin letters' shadows are up to 20 off next to the letters; a higher `set_shadow_resolution` narrows that.
+
+## D58: PDF/A-1
+D55 left part 1 out. It is the one part that forbids transparency, which D56 adds a good deal of, and archives still ask for it.
+- **Transparency is refused by name:** an opacity below 1, a gradient with varying opacity, an image with alpha, a box or drop shadow, a blend mode, a soft mask, an isolated or knockout group. Each names its element. Nothing is flattened.
+- **PDF 1.4.** `save` refuses other than PDF 1.4 with a classic cross-reference table, which `SaveOptions::for_pdfa` gives; incremental saving is refused, as it keeps the file's structure. The ICC profile is version 2, with the curve as a table, and CID fonts have a `/CIDSet`.
+- **Refused as well:** at level A the roles PDF 1.4 does not have (`THead`, `TBody`, `TFoot`, ruby and warichu), which veraPDF fails too; attachments, layers, OpenType font files (a name-keyed CFF font), JPEG 2000.
+- **The audit** has part 1's clause for each shared rule, and rules of its own. On veraPDF's files for 1a and 1b it reports three conforming ones, for objects that nothing uses, now in `corpus/baseline/pdfa.txt`.
+- Checked with veraPDF: the report sample without transparency at 1b and 1a. A page of every D56 and D57 feature passes 2b, 2u, 2a, 3b, 3u, 3a and PDF/UA-1.

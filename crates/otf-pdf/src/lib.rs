@@ -26,9 +26,10 @@
 #![forbid(unsafe_code)]
 
 pub use otf_pdf_doc::{
-    Attachment, AttachmentOptions, Document, Encryption, Info, OutlineItem, Page, Rect,
-    SanitizeOptions, SanitizeReport, SaveMode, SaveOptions, Store, decode_text_string,
-    encode_text_string,
+    Attachment, AttachmentOptions, Document, Duplex, Encryption, Info, LabelStyle, OutlineItem,
+    Page, PageLabels, PageLayout, PageMode, PdfA, Rect, Relationship, SanitizeOptions,
+    SanitizeReport, SaveMode, SaveOptions, Store, StructureElement, StructureNode, TableScope,
+    ViewerPreferences, Violation, decode_text_string, encode_text_string,
 };
 pub use otf_pdf_font::FontCache;
 pub use otf_pdf_text::{PageText, TextChar, TextExtractor, TextLine, Word};
@@ -49,7 +50,9 @@ pub mod content {
 #[cfg(feature = "write")]
 pub mod write {
     pub use otf_pdf_write::{
-        Bookmark, Error, PageBoxes, PdfWriter, Result, Target, color, geom, pixels, scene,
+        Bookmark, Duplex, Error, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode,
+        PdfA, PdfWriter, Result, TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
+        Violation, color, geom, pixels, scene,
     };
 }
 pub use otf_pdf_syntax::crypt::{Authentication, CryptMethod, SecurityHandler};

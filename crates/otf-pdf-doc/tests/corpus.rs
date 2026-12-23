@@ -124,3 +124,97 @@ fn external_corpus_round_trip() {
         !matches!(doc.save(&options), Ok(out) if !out.starts_with(bytes))
     });
 }
+
+/// A structure tree's shape: roles, names, texts and content, object ids
+/// aside.
+fn shape(nodes: &[otf_pdf_doc::StructureNode], out: &mut Vec<String>) {
+    use otf_pdf_doc::StructureNode;
+    for node in nodes {
+        match node {
+            StructureNode::Element(e) => {
+                out.push(format!(
+                    "{} {:?} {:?} {:?} {:?} {:?} {:?} {:?}",
+                    e.role, e.name, e.alt, e.actual_text, e.lang, e.scope, e.row_span, e.col_span
+                ));
+                shape(&e.children, out);
+                out.push("end".into());
+            }
+            other => out.push(format!("{other:?}")),
+        }
+    }
+}
+
+/// Every file's structure tree reads, and one that can be written back (its
+/// elements have roles and unique names) reads the same afterwards.
+#[test]
+fn external_corpus_structure() {
+    use otf_pdf_doc::StructureNode;
+    let passwords = passwords();
+    against_baseline("structure", |key, bytes| {
+        let options = OpenOptions {
+            password: passwords
+                .get(key)
+                .map(|p| p.as_bytes().to_vec())
+                .unwrap_or_default(),
+            ..OpenOptions::default()
+        };
+        // Files that do not open are the `pages` baseline's.
+        let Ok(mut doc) = Document::open(bytes.to_vec(), options) else {
+            return true;
+        };
+        let Ok(tree) = doc.structure() else {
+            return false;
+        };
+        if tree.is_empty() {
+            return true;
+        }
+        if doc.set_structure(&tree).is_err() {
+            return false;
+        }
+        let Ok(again) = doc.structure() else {
+            return false;
+        };
+        let flat = |tree: Vec<_>| {
+            let nodes: Vec<StructureNode> = tree.into_iter().map(StructureNode::Element).collect();
+            let mut out = Vec::new();
+            shape(&nodes, &mut out);
+            out
+        };
+        flat(tree) == flat(again)
+    });
+}
+
+/// veraPDF's PDF/A-2 and -3 files, named for the clause they test and
+/// whether they conform: the audit finds nothing in one that does, but for
+/// fonts that draw nothing, which the baseline lists. (It does not find
+/// everything in one that does not, as it reads no page content.)
+#[test]
+fn external_corpus_pdfa() {
+    use otf_pdf_doc::PdfA;
+    against_baseline("pdfa", |key, bytes| {
+        let profile = [
+            ("PDF_A-1b/", PdfA::A1b),
+            ("PDF_A-1a/", PdfA::A1a),
+            ("PDF_A-2b/", PdfA::A2b),
+            ("PDF_A-2u/", PdfA::A2u),
+            ("PDF_A-2a/", PdfA::A2a),
+            ("PDF_A-3b/", PdfA::A3b),
+        ]
+        .into_iter()
+        .find(|(dir, _)| key.contains(dir));
+        let Some((_, profile)) = profile else {
+            return true;
+        };
+        let Ok(doc) = Document::open(bytes.to_vec(), OpenOptions::default()) else {
+            return true;
+        };
+        let Ok(found) = doc.pdfa_violations(profile) else {
+            return false;
+        };
+        let name = key.rsplit('/').next().unwrap_or(key);
+        for v in &found {
+            println!("pdfa\t{name}\t{v}");
+        }
+        !name.contains("-pass-") || found.is_empty()
+    });
+}

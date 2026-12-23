@@ -6,10 +6,21 @@
 //! carried over, since dropping it would silently break conformance claims.
 
 use crate::document::Info;
+use crate::pdfa::PdfA;
+
+/// Conformance claims to write in place of the previous packet's: `None`
+/// keeps what it claims, `Some(None)` withdraws it.
+#[derive(Debug, Default)]
+pub struct Claims {
+    /// The part of ISO 14289 (PDF/UA).
+    pub ua: Option<Option<u32>>,
+    /// The PDF/A profile.
+    pub pdfa: Option<Option<PdfA>>,
+}
 
 /// An XMP packet holding the Info fields, plus the PDF/A and PDF/UA
-/// identification found in `previous`.
-pub fn packet(info: &Info, previous: Option<&[u8]>) -> String {
+/// identification found in `previous` or given by `claims`.
+pub fn packet(info: &Info, previous: Option<&[u8]>, claims: &Claims) -> String {
     let previous = previous.map(String::from_utf8_lossy).unwrap_or_default();
     let mut props = String::new();
     let mut add = |line: String| {
@@ -66,13 +77,38 @@ pub fn packet(info: &Info, previous: Option<&[u8]>) -> String {
     ] {
         let mut found = false;
         for key in keys {
-            if let Some(v) = property(&previous, prefix, key) {
+            let value = match (prefix, claims.ua, claims.pdfa) {
+                ("pdfuaid", Some(part), _) => {
+                    part.filter(|_| *key == "part").map(|p| p.to_string())
+                }
+                ("pdfaid", _, Some(profile)) => profile.and_then(|p| match *key {
+                    "part" => Some(p.part().to_string()),
+                    "conformance" => Some(p.level().to_owned()),
+                    _ => None,
+                }),
+                _ => property(&previous, prefix, key),
+            };
+            if let Some(v) = value {
                 add(format!("<{prefix}:{key}>{}</{prefix}:{key}>", escape(&v)));
                 found = true;
             }
         }
         if found {
             namespaces.push_str(&format!("\n    xmlns:{prefix}=\"{uri}\""));
+        }
+    }
+    // PDF/A knows no PDF/UA schema, so a packet with both describes it.
+    if namespaces.contains("pdfaid") && namespaces.contains("pdfuaid") {
+        props.push_str(UA_SCHEMA);
+        for part in ["extension/", "schema#", "property#"] {
+            let prefix = match part {
+                "extension/" => "pdfaExtension",
+                "schema#" => "pdfaSchema",
+                _ => "pdfaProperty",
+            };
+            namespaces.push_str(&format!(
+                "\n    xmlns:{prefix}=\"http://www.aiim.org/pdfa/ns/{part}\""
+            ));
         }
     }
     format!(
@@ -88,6 +124,46 @@ pub fn packet(info: &Info, previous: Option<&[u8]>) -> String {
 </x:xmpmeta>\n\
 <?xpacket end=\"w\"?>"
     )
+}
+
+/// The description of the PDF/UA identification schema that PDF/A asks for
+/// (ISO 19005-2 §6.6.2.3).
+const UA_SCHEMA: &str = "   <pdfaExtension:schemas><rdf:Bag><rdf:li rdf:parseType=\"Resource\">
+    <pdfaSchema:schema>PDF/UA identification schema</pdfaSchema:schema>
+    <pdfaSchema:namespaceURI>http://www.aiim.org/pdfua/ns/id/</pdfaSchema:namespaceURI>
+    <pdfaSchema:prefix>pdfuaid</pdfaSchema:prefix>
+    <pdfaSchema:property><rdf:Seq>
+     <rdf:li rdf:parseType=\"Resource\">
+      <pdfaProperty:name>part</pdfaProperty:name>
+      <pdfaProperty:valueType>Integer</pdfaProperty:valueType>
+      <pdfaProperty:category>internal</pdfaProperty:category>
+      <pdfaProperty:description>The part of ISO 14289 the file conforms to</pdfaProperty:description>
+     </rdf:li>
+     <rdf:li rdf:parseType=\"Resource\">
+      <pdfaProperty:name>rev</pdfaProperty:name>
+      <pdfaProperty:valueType>Integer</pdfaProperty:valueType>
+      <pdfaProperty:category>internal</pdfaProperty:category>
+      <pdfaProperty:description>The year of that part's edition</pdfaProperty:description>
+     </rdf:li>
+    </rdf:Seq></pdfaSchema:property>
+   </rdf:li></rdf:Bag></pdfaExtension:schemas>
+";
+
+/// The PDF/A profile `packet` claims, if it is one this crate knows.
+pub fn pdfa(packet: &[u8]) -> Option<PdfA> {
+    let packet = String::from_utf8_lossy(packet);
+    PdfA::from_claim(
+        &property(&packet, "pdfaid", "part")?,
+        &property(&packet, "pdfaid", "conformance")?,
+    )
+}
+
+/// The part of ISO 14289 (PDF/UA) `packet` claims.
+pub fn ua_part(packet: &[u8]) -> Option<u32> {
+    property(&String::from_utf8_lossy(packet), "pdfuaid", "part")?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// A simple property's value, written as an element or an attribute.
@@ -191,7 +267,7 @@ mod tests {
             ..Info::default()
         };
         let previous = br#"<rdf:Description pdfaid:part="2" pdfaid:conformance='B'><pdfuaid:part>1</pdfuaid:part></rdf:Description>"#;
-        let xmp = packet(&info, Some(previous));
+        let xmp = packet(&info, Some(previous), &Claims::default());
         assert!(xmp.contains("<rdf:li xml:lang=\"x-default\">A &amp; &lt;B&gt;</rdf:li>"));
         assert!(xmp.contains("<dc:creator><rdf:Seq><rdf:li>Ann</rdf:li>"));
         assert!(xmp.contains("<xmp:ModifyDate>2026-01-01</xmp:ModifyDate>"));
@@ -200,7 +276,37 @@ mod tests {
         assert!(xmp.contains("<pdfuaid:part>1</pdfuaid:part>"));
         assert!(xmp.contains("xmlns:pdfaid="));
         assert!(!xmp.contains("Producer"));
-        let plain = packet(&Info::default(), None);
+        assert_eq!(ua_part(xmp.as_bytes()), Some(1));
+        let two = packet(
+            &info,
+            Some(previous),
+            &Claims {
+                ua: Some(Some(2)),
+                ..Claims::default()
+            },
+        );
+        assert_eq!(ua_part(two.as_bytes()), Some(2));
+        assert!(two.contains("<pdfaid:part>2</pdfaid:part>"));
+        let none = packet(
+            &info,
+            Some(previous),
+            &Claims {
+                ua: Some(None),
+                ..Claims::default()
+            },
+        );
+        assert!(!none.contains("pdfuaid"));
+        assert_eq!(pdfa(xmp.as_bytes()), Some(PdfA::A2b));
+        let claims = Claims {
+            pdfa: Some(Some(PdfA::A3a)),
+            ..Claims::default()
+        };
+        let both = packet(&info, Some(previous), &claims);
+        assert_eq!(pdfa(both.as_bytes()), Some(PdfA::A3a));
+        // Both claims: the schema PDF/A does not know is described.
+        assert!(both.contains("<pdfaSchema:prefix>pdfuaid"));
+        assert!(!none.contains("pdfaSchema"));
+        let plain = packet(&Info::default(), None, &Claims::default());
         assert!(!plain.contains("pdfaid"));
         assert!(plain.starts_with("<?xpacket begin="));
     }

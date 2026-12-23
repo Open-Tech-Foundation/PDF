@@ -82,8 +82,14 @@ run = "cargo build --release -p otf-pdf-cli && python3 scripts/check-interop.py"
 # pdf.js, and rebuild byte for byte. Needs qpdf, poppler-utils and Node;
 # pdf.js is pinned in scripts/pdfjs.
 [tasks.accept]
-run = "cargo test -p otf-pdf-write --test acceptance && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
+run = "cargo test -p otf-pdf-write --test acceptance --test effects && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
 env = { OTF_PDF_REQUIRE_TOOLS = "1" }
+
+# The PDF/UA-1 and PDF/A samples the tests write must pass veraPDF, and ones
+# that only claim to conform must not. Needs veraPDF, or podman or docker to run its
+# pinned image.
+[tasks.verapdf]
+run = "cargo test -p otf-pdf-write --test ua --test pdfa && ./scripts/check-verapdf.sh"
 
 # A short run per target: a regression gate, not a discovery campaign. Needs
 # cargo-fuzz and nightly.
@@ -91,7 +97,7 @@ env = { OTF_PDF_REQUIRE_TOOLS = "1" }
 run = "./scripts/fuzz.sh"
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain,
-# Python and git. `msrv`, `fuzz`, `interop`, `accept` and the external corpus need extra tools or
+# Python and git. `msrv`, `fuzz`, `interop`, `accept`, `verapdf` and the external corpus need extra tools or
 # downloads and run as their own CI jobs.
 [tasks.ci]
 deps = ["fmt", "clippy", "corpus:malformed", "readme:assets", "test", "test:doc", "doc"]

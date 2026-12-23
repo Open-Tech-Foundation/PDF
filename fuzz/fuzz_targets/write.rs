@@ -1,6 +1,7 @@
 //! Build PDFs from scenes driven by arbitrary bytes: shapes, strokes with
-//! dashes, gradients, layers with clips, tags, glyph runs with source text,
-//! encoded images, links and page boxes, with extreme numbers mixed in. The
+//! dashes, gradients, tiling patterns, layers with clips, blend modes, groups,
+//! soft masks and drop shadows, text in every render mode, tags (the structure tree), glyph runs
+//! with source text, encoded images, links and page boxes, with extreme numbers mixed in. The
 //! property is that nothing panics, and that any document `finish` returns
 //! saves and reopens with every page it was given.
 #![no_main]
@@ -8,14 +9,18 @@
 use libfuzzer_sys::fuzz_target;
 use otf_pdf_doc::{Document, SaveOptions};
 use otf_pdf_syntax::OpenOptions;
-use otf_pdf_write::color::{BlendSpace, Color};
+use otf_pdf_write::color::{BlendMode, BlendSpace, Color};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, RectRadii, Size, Vec2};
+use otf_pdf_write::pixels::{Image, ImageDescriptor, PixelFormat};
 use otf_pdf_write::scene::{
-    BoxShadow, ColorStop, ContentTag, Dash, Extend, FillRule, FontIdentity, FontRef, Glyph,
-    GlyphOptions, ImageRef, Paint, Sampling, Scene, SceneBuilder, SceneUnit, SourceText,
-    StrokeStyle,
+    BoxShadow, ColorStop, ContentTag, Dash, DropShadow, Extend, FillRule, FontIdentity, FontRef,
+    Glyph, GlyphOptions, ImageRef, LayerOptions, MaskKind, Paint, PatternRef, Sampling, Scene,
+    SceneBuilder, SceneUnit, SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
-use otf_pdf_write::{PageBoxes, PdfWriter, Target};
+use otf_pdf_write::{
+    Bookmark, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfA, PdfWriter,
+    TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
+};
 
 /// Reads the input front to back; past its end, zeros.
 struct Bytes<'a>(&'a [u8]);
@@ -85,7 +90,20 @@ fn transform(b: &mut Bytes) -> Affine {
 }
 
 fn paint(s: &mut SceneBuilder<'_>, b: &mut Bytes) -> Paint {
-    let kind = b.u8() % 4;
+    let kind = b.u8() % 5;
+    if kind == 4 {
+        // One of the patterns made so far, or one that is not there, which
+        // the builder refuses.
+        let place = transform(b);
+        let Ok(transform) = s.intern_transform(place) else {
+            return Paint::hex(0x000000ff);
+        };
+        return Paint::Pattern {
+            pattern: PatternRef(u32::from(b.u8() % 3)),
+            transform,
+            color: (b.u8() % 2 == 0).then(|| Color::from_srgb8(b.u8(), 9, 99, b.u8()).into()),
+        };
+    }
     if kind < 2 {
         return Paint::hex(u32::from(b.u16()) << 16 | u32::from(b.u16()));
     }
@@ -119,10 +137,49 @@ fn paint(s: &mut SceneBuilder<'_>, b: &mut Bytes) -> Paint {
     }
 }
 
+/// One of a few names, so that some meet, or an arbitrary one.
+fn name(b: &mut Bytes) -> String {
+    match b.u8() % 4 {
+        0 => "a".into(),
+        1 => "b".into(),
+        _ => String::from_utf8_lossy(b.take(6)).into_owned(),
+    }
+}
+
+/// The catalog's entries (D51): destinations, labels, and how the document
+/// opens. Missing pages and names are refused at the end.
+fn catalog(w: &mut PdfWriter, b: &mut Bytes) {
+    for _ in 0..b.u8() % 3 {
+        let at = (b.u8() % 2 == 0).then(|| Point::new(b.f64(), b.f64()));
+        let _ = w.add_named_destination(name(b), usize::from(b.u8() % 3), at);
+    }
+    let styles = [
+        LabelStyle::Decimal,
+        LabelStyle::UpperRoman,
+        LabelStyle::LowerLetters,
+    ];
+    let labels = (0..b.u8() % 3)
+        .map(|_| {
+            PageLabels::new(usize::from(b.u8() % 3), styles[usize::from(b.u8() % 3)])
+                .with_prefix(name(b))
+                .starting_at(u32::from(b.u16()) << (b.u8() % 17))
+        })
+        .collect();
+    let _ = w.set_page_labels(labels);
+    match b.u8() % 4 {
+        0 => w.set_page_mode(PageMode::FullScreen),
+        1 => w.set_page_layout(PageLayout::OneColumn),
+        2 => {
+            let _ = w.set_open_action(Target::named(name(b)));
+        }
+        _ => w.set_bookmarks(vec![Bookmark::new(name(b), Target::named(name(b)))]),
+    }
+}
+
 /// Draws one page's worth of operations into `s`.
 fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
     for _ in 0..b.u8() % 24 {
-        let _ = match b.u8() % 10 {
+        let _ = match b.u8() % 16 {
             0 | 1 => {
                 let rule = if b.u8() % 2 == 0 {
                     FillRule::NonZero
@@ -165,7 +222,7 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                 let (t, p) = (transform(b), paint(s, b));
                 // FontRef(1) is recorded but never given to the writer: a
                 // missing font must be refused.
-                let font = FontRef(u32::from(b.u8() % 2));
+                let font = FontRef(u32::from(b.u8() % 16 == 1));
                 s.draw_glyphs(
                     font,
                     b.f32(),
@@ -183,7 +240,7 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                     Sampling::Bilinear
                 };
                 s.draw_image(
-                    ImageRef(u32::from(b.u8() % 2)),
+                    ImageRef(u32::from(b.u8() % 16 == 1)),
                     transform(b),
                     sampling,
                     b.f32(),
@@ -205,12 +262,90 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                 let color = Color::from_srgb8(b.u8(), b.u8(), b.u8(), b.u8());
                 s.box_shadow(&shadow, transform(b), color.into())
             }
-            7 => s.push_tag(&ContentTag {
-                role: Some("Figure"),
-                id: None,
-                alt: Some("x"),
-                lang: None,
+            7 => {
+                // Mostly roles that exist, IDs that meet across pages.
+                let roles = [
+                    "P", "Document", "Artifact", "Link", "Table", "TR", "TH", "Figure", "H1", "H3",
+                    "Sect", "Span",
+                ];
+                let role = match usize::from(b.u8()) {
+                    1 => "Nonsense",
+                    n => roles[n % roles.len()],
+                };
+                let id = name(b);
+                s.push_tag(&ContentTag {
+                    role: (b.u8() % 8 != 0).then_some(role),
+                    id: (b.u8() % 2 == 0).then_some(id.as_str()),
+                    alt: (b.u8() % 4 == 0).then_some("x"),
+                    lang: (b.u8() % 4 == 0).then_some("ta"),
+                })
+            }
+            9 | 10 => {
+                let options = LayerOptions {
+                    blend: BlendMode::ALL[usize::from(b.u8() % 16)],
+                    alpha: b.f32(),
+                    isolated: b.u8() % 2 == 0,
+                    knockout: b.u8() % 2 == 0,
+                };
+                let shadows: Vec<DropShadow> = (0..b.u8() % 3)
+                    .map(|_| DropShadow {
+                        offset: Vec2::new(b.f64(), b.f64()),
+                        sigma: b.f64(),
+                        ..DropShadow::new(Color::from_srgb8(b.u8(), 0, 0, b.u8()))
+                    })
+                    .collect();
+                let clip = (b.u8() % 2 == 0).then(|| path(b));
+                s.push_layer_with_shadows(&options, &shadows, transform(b), clip.as_ref())
+            }
+            11 => s.push_mask(if b.u8() % 2 == 0 {
+                MaskKind::Alpha
+            } else {
+                MaskKind::Luminosity
             }),
+            12 | 13 => {
+                // A run in any mode, and mostly the clip it asks for.
+                let mode = TextRenderMode::ALL[usize::from(b.u8() % 8)];
+                let (fill, ink) = (paint(s, b), paint(s, b));
+                let style = StrokeStyle::new(b.f32());
+                let glyphs: Vec<Glyph> = (0..b.u8() % 5)
+                    .map(|_| Glyph::new(u32::from(b.u16() % 300), b.f32(), b.f32()))
+                    .collect();
+                let mut run = TextRun::new(FontRef(0), b.f32(), &fill, &glyphs);
+                run.transform = transform(b);
+                run.mode = mode;
+                run.stroke = mode.strokes().then_some((&style, &ink));
+                run.options.synthetic_bold = if b.u8() % 4 == 0 { 0.05 } else { 0.0 };
+                run.text = Some(SourceText::whole("run"));
+                s.draw_text_run(&run).and_then(|_| {
+                    if mode.clips() && b.u8() % 8 != 0 {
+                        s.push_text_clip()
+                    } else {
+                        Ok(())
+                    }
+                })
+            }
+            14 => {
+                let uncolored = b.u8() % 2 == 0;
+                let tiling = if b.u8() % 4 == 1 {
+                    Tiling {
+                        x_step: b.f64(),
+                        y_step: b.f64(),
+                        uncolored,
+                        ..Tiling::new(Rect::new(b.f64(), b.f64(), b.f64(), b.f64()))
+                    }
+                } else {
+                    let side = f64::from(b.u8() % 32) + 1.0;
+                    Tiling {
+                        uncolored,
+                        ..Tiling::new(Rect::new(0.0, 0.0, side, side))
+                    }
+                };
+                s.push_pattern(&tiling).and_then(|_| {
+                    let (t, p, area) = (transform(b), paint(s, b), path(b));
+                    let _ = s.fill(FillRule::NonZero, t, &p, &area);
+                    s.pop_pattern().map(|_| ())
+                })
+            }
             _ => s.pop_tag(),
         };
     }
@@ -223,6 +358,25 @@ fuzz_target!(|data: &[u8]| {
     // reached, at any resolution, an invalid one refused.
     w.set_max_mask_pixels(u64::from(b.u16()) * 4);
     let _ = w.set_shadow_resolution(b.f64());
+    // Sometimes to PDF/UA-1, with what it wants of the document, so that
+    // what is left to refuse is the tags' and the text's.
+    let ua = b.u8() % 4 == 0;
+    if ua {
+        w.set_ua_profile(UaProfile::Ua1).expect("no page yet");
+        w.set_info(Info {
+            title: Some("t".into()),
+            ..Info::default()
+        });
+        w.set_lang("ta").expect("a language");
+        let mut prefs = ViewerPreferences::default();
+        prefs.display_doc_title = true;
+        w.set_viewer_preferences(prefs).expect("preferences");
+    }
+    // And to PDF/A, whose claim holds the document when it is saved.
+    let pdfa = PdfA::ALL.get(usize::from(b.u8() % 24)).copied();
+    if let Some(profile) = pdfa {
+        w.set_pdfa_profile(profile).expect("no page yet");
+    }
     let font = otf_fonts_core::Font::from_bytes(otf_fonts_bundled::FONTS[0].data.into(), 0).ok();
     let given = font
         .as_ref()
@@ -230,11 +384,18 @@ fuzz_target!(|data: &[u8]| {
     if let Some(font) = font {
         w.add_font(FontRef(0), font);
     }
-    // ImageRef(0) from arbitrary encoded bytes (JPEG passthrough or
-    // decode); ImageRef(1) is never added.
-    let len = usize::from(b.u16() % 2048);
-    let image = b.take(len).to_vec();
-    let _ = w.add_encoded_image(ImageRef(0), image);
+    // ImageRef(0) is a small image with alpha, or sometimes arbitrary encoded
+    // bytes (JPEG passthrough or decode); ImageRef(1) is never added.
+    let small = ImageDescriptor::new(2, 2, PixelFormat::Rgba8)
+        .and_then(|d| Image::from_raw(d, (0..16).map(|i| i * 17).collect()));
+    if let Ok(small) = small {
+        let _ = w.add_image(ImageRef(0), small);
+    }
+    if b.u8() % 8 == 1 {
+        let len = usize::from(b.u16() % 2048);
+        let image = b.take(len).to_vec();
+        let _ = w.add_encoded_image(ImageRef(0), image);
+    }
 
     let mut pages = 0;
     for _ in 0..1 + b.u8() % 3 {
@@ -242,6 +403,12 @@ fuzz_target!(|data: &[u8]| {
             SceneUnit::Point
         } else {
             SceneUnit::Millimeter
+        };
+        // Read before the scene, which may use the input up: a page of no
+        // size is refused, with everything on it.
+        let size = match b.u8() % 16 {
+            1 => Size::new(b.f64(), b.f64()),
+            _ => Size::new(120.0, 90.0),
         };
         let mut scene = Scene::with_unit(unit);
         let mut s = SceneBuilder::new(&mut scene);
@@ -252,31 +419,41 @@ fuzz_target!(|data: &[u8]| {
         // Handle 0 is mostly recorded as the face the writer was given, and
         // sometimes as another, which the writer must refuse as a mismatch
         // (2D-Engine D-97).
-        let zero = match (given, b.u8() % 4) {
-            (Some(id), 0..=2) => id,
+        let zero = match (given, b.u8() % 16) {
+            (Some(id), 0..=14) => id,
             _ => FontIdentity::new(u64::from(b.u16()), u32::from(b.u8() % 2)),
         };
         let _ = s.add_font(FontRef(0), zero);
         let _ = s.add_font(FontRef(1), FontIdentity::new(1, 0));
         draw(&mut s, &mut b);
+        // Mostly what is left open is closed, or the scene is refused.
+        if b.u8() % 16 != 1 {
+            while s.pop_tag().is_ok() || s.pop_layer().is_ok() {}
+        }
         if s.finish().is_err() {
             continue;
         }
-        if w.add_scene(&scene, Size::new(b.f64(), b.f64())).is_ok() {
+        if w.add_scene(&scene, size).is_ok() {
             pages += 1;
         }
         if b.done() {
             break;
         }
     }
-    for _ in 0..b.u8() % 3 {
+    for _ in 0..(b.u8() % 12).saturating_sub(9) {
         let area = Rect::new(b.f64(), b.f64(), b.f64(), b.f64());
-        let target = match b.u8() % 3 {
+        let target = match b.u8() % 4 {
+            3 => Target::named(name(&mut b)),
             0 => Target::uri(String::from_utf8_lossy(b.take(16)).into_owned()),
             1 => Target::page(usize::from(b.u8() % 4)),
             _ => Target::page_at(usize::from(b.u8() % 4), Point::new(b.f64(), b.f64())),
         };
-        let _ = w.add_link(usize::from(b.u8() % 4), area, target);
+        let page = usize::from(b.u8() % 4);
+        let _ = if b.u8() % 2 == 0 {
+            w.add_link(page, area, target)
+        } else {
+            w.add_tagged_link(page, area, target, name(&mut b))
+        };
     }
     if b.u8() % 2 == 0 {
         let boxes = PageBoxes::for_print(Rect::new(b.f64(), b.f64(), b.f64(), b.f64()), b.f64())
@@ -284,11 +461,41 @@ fuzz_target!(|data: &[u8]| {
         let _ = w.set_page_boxes(usize::from(b.u8() % 4), boxes);
     }
 
+    if b.u8() % 8 == 1 {
+        catalog(&mut w, &mut b);
+    }
+
+    if b.u8() % 16 == 1 {
+        let scopes = [TableScope::Row, TableScope::Column, TableScope::Both];
+        let mut attributes = TagAttributes::new().actual_text(name(&mut b));
+        if b.u8() % 2 == 0 {
+            attributes = attributes
+                .scope(scopes[usize::from(b.u8() % 3)])
+                .col_span(u32::from(b.u8()));
+        }
+        w.set_tag_attributes(name(&mut b), attributes);
+    }
+
     if let Ok(doc) = w.finish() {
         let saved = doc
-            .save(&SaveOptions::default())
+            .save(&pdfa.map_or_else(SaveOptions::default, SaveOptions::for_pdfa))
             .expect("a finished document saves");
         let reopened = Document::open(saved, OpenOptions::default()).expect("and reopens");
         assert_eq!(reopened.pages().expect("with its pages").len(), pages);
+        assert_eq!(
+            reopened.page_label_texts().expect("and labels").len(),
+            pages
+        );
+        reopened.named_destinations().expect("and destinations");
+        assert_eq!(reopened.pdfua_part(), ua.then_some(1));
+        assert_eq!(reopened.pdfa(), pdfa);
+        // A tagged document is one tree, and writing it back changes nothing.
+        let tree = reopened.structure().expect("and structure");
+        assert_eq!(reopened.is_tagged(), tree.len() == 1);
+        let mut again = reopened;
+        if !tree.is_empty() {
+            again.set_structure(&tree).expect("which writes back");
+            assert_eq!(again.structure().expect("and reads again"), tree);
+        }
     }
 });

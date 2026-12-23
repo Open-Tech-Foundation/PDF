@@ -68,6 +68,8 @@ pub struct Attachment {
     pub mime_type: Option<String>,
     /// `/Params /Size`, the declared uncompressed size.
     pub size: Option<u64>,
+    /// `/AFRelationship`: how it relates to the document, if it says.
+    pub relationship: Option<crate::edit::Relationship>,
     /// The embedded file stream.
     pub stream: Option<ObjId>,
 }
@@ -77,6 +79,8 @@ pub struct Attachment {
 pub struct Document {
     pub(crate) store: Store,
     pages: OnceLock<std::result::Result<Arc<Vec<Page>>, Error>>,
+    /// The profile `set_pdfa` claimed, which saving holds it to.
+    pub(crate) pdfa: Option<crate::pdfa::PdfA>,
 }
 
 impl Document {
@@ -93,6 +97,7 @@ impl Document {
         Ok(Self {
             store: Store::new(file),
             pages: OnceLock::new(),
+            pdfa: None,
         })
     }
 
@@ -333,6 +338,9 @@ impl Document {
                     size: params
                         .and_then(|p| p.get_int(b"Size"))
                         .and_then(|s| u64::try_from(s).ok()),
+                    relationship: spec
+                        .get_name(b"AFRelationship")
+                        .and_then(crate::edit::Relationship::from_name),
                     stream: stream_ref,
                 })
             })
@@ -361,6 +369,22 @@ impl Document {
 
 /// Every (key, value) pair of a name tree (§7.9.6), in tree order.
 pub fn name_tree(file: &Store, root: &Object) -> Result<Vec<(Vec<u8>, Object)>> {
+    Ok(tree_entries(file, root, b"Names")?
+        .into_iter()
+        .filter_map(|(key, value)| match key {
+            Object::String(k) => Some((k.bytes, value)),
+            _ => None,
+        })
+        .collect())
+}
+
+/// Every (key, value) pair under `leaf` of a name tree (`Names`) or number
+/// tree (`Nums`, §7.9.7), in tree order, with the keys resolved.
+pub(crate) fn tree_entries(
+    file: &Store,
+    root: &Object,
+    leaf: &[u8],
+) -> Result<Vec<(Object, Object)>> {
     let mut out = Vec::new();
     let mut seen = HashSet::new();
     let mut stack = vec![(root.clone(), 0u32)];
@@ -375,12 +399,10 @@ pub fn name_tree(file: &Store, root: &Object) -> Result<Vec<(Vec<u8>, Object)>> 
         let Some(dict) = file.resolve_dict(&node) else {
             continue;
         };
-        if let Some(names) = dict.get(b"Names").map(|n| file.resolve(n)) {
+        if let Some(names) = dict.get(leaf).map(|n| file.resolve(n)) {
             for pair in names.as_array().unwrap_or_default().chunks(2) {
-                if let [key, value] = pair
-                    && let Object::String(k) = file.resolve(key)
-                {
-                    out.push((k.bytes, value.clone()));
+                if let [key, value] = pair {
+                    out.push((file.resolve(key), value.clone()));
                 }
             }
         }

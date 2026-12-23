@@ -76,6 +76,7 @@ All edits go into a copy-on-write overlay; the original bytes are untouched.
 | `set_page_content(i, bytes)` | Replace a page's content stream (e.g. with `content::write_content` output) |
 | `append_pages_from(&other, Some(&[..]))`, `extract_pages(&[..])` | Merge from / split into documents (deep copy, shared objects once) |
 | `set_outlines(&[OutlineItem])` | Replace the bookmark tree |
+| `structure()`, `set_structure(&[StructureElement])` | Read, edit and replace the structure tree of a tagged document; `is_tagged`, `standard_role` |
 | `set_info(&Info)` | Write Info and a matching XMP packet |
 | `add_attachment(name, data, &AttachmentOptions)`, `remove_attachment(name)` | Embedded files |
 | `otf_pdf::sanitize(&mut doc, &SanitizeOptions)` → `SanitizeReport` | Every category: scripts, risky actions, attachments, XFA, multimedia, and per option comments, hidden annotations, metadata, thumbnails, links, navigation, Web Capture data, tagging, hidden layers and invisible text; profiles `BASIC`, `PRIVACY`, `STRICT`; save in full afterwards |
@@ -144,13 +145,18 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Fills, strokes (widths, joins, caps, dashes), curves | Path operators, curves kept as curves |
 | RGB (wide gamut converted to sRGB), CMYK, spot colours | `DeviceRGB`/`DeviceGray`, `DeviceCMYK`, `Separation` |
 | Alpha, overprint | `ExtGState` (`ca`/`CA`, `op`/`OP`, `OPM`) |
-| Layers: clip, opacity | `q`/clip/`Q`; transparency group for opacity |
+| Layers: clip, opacity, isolated, knockout | `q`/clip/`Q`; a transparency group (`/I`, `/K`) where they need one |
+| Blend modes, all 16 | `/BM` in the layer's `ExtGState` |
+| Soft masks (`push_mask`), alpha and luminosity | `/SMask` from a group; luminosity over black (`/BC`) |
+| Drop shadows of any shape (`push_layer_with_shadows`) | The shadow's density, rendered by 2D-Engine, as a 150 dpi image in a soft mask, its colour filled under it |
+| Tiling patterns | `PatternType 1`, coloured; an uncoloured one is written in its paint's colour |
+| Text render modes, text clips | `Tr` 0 to 7; invisible text is searchable |
 | Blend space `Srgb` (`SceneBuilder::set_blend_space`) | Pages and layer forms with transparency blend in `DeviceRGB` (`/Group /S /Transparency /CS /DeviceRGB`); linear-light scenes name no space |
 | Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask |
 | Images (`add_image`, `add_encoded_image`), drawn or as a fill paint | Image XObjects: JPEG as it is, others Flate with a soft mask for alpha |
 | Box shadows (`SceneBuilder::box_shadow`), outer and inset | The shadow's density as a 150 dpi `DeviceGray` image in a luminosity soft mask, its colour filled under it, clipped by the box's vector path (`set_shadow_resolution`, `set_max_mask_pixels`) |
 | Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
-| Content tags (role, alt, lang) | Marked content (`BDC`/`EMC`) |
+| Content tags (role, id, alt, lang) | Structure elements and marked content; everything else an artifact |
 
 A variable font is drawn at each glyph run's variations (the font's axes in
 `fvar` order, user-space: `wght` 700), each position embedded as a static
@@ -177,6 +183,69 @@ doc.set_info(&Info { title: Some("Invoice 1042".into()), ..Info::default() })?;
 ```
 
 A link has no border: the page draws what it looks like.
+
+Page numbering, named destinations and how the document opens are set on
+the writer as well. Pages and names are checked by `finish`:
+
+```rust
+use otf_pdf::write::{LabelStyle, PageLabels, PageLayout, PageMode, ViewerPreferences};
+
+writer.set_page_labels(vec![
+    PageLabels::new(0, LabelStyle::LowerRoman),                   // i, ii
+    PageLabels::new(2, LabelStyle::Decimal),                      // 1, 2, 3
+    PageLabels::new(9, LabelStyle::UpperLetters).with_prefix("App-"), // App-A
+])?;
+writer.add_named_destination("totals", 2, Some(Point::new(0.0, 120.0)))?; // file.pdf#totals
+writer.add_link(0, area, Target::named("totals"))?;
+writer.set_page_mode(PageMode::Outlines);      // open with the bookmarks shown
+writer.set_page_layout(PageLayout::OneColumn);
+writer.set_open_action(Target::page(2))?;
+let mut prefs = ViewerPreferences::default();
+prefs.display_doc_title = true;
+writer.set_viewer_preferences(prefs)?;
+```
+
+On any `Document`, `page_label_texts` gives each page's label, and
+`page_labels`, `named_destinations`, `page_mode`, `page_layout`,
+`viewer_preferences` and `open_action` read the rest. The matching setters
+edit an existing file. Labels go by page index, so set them after adding,
+removing or reordering pages.
+
+Content tags make a tagged PDF: a structure tree for screen readers, in the
+order drawn. Tags name standard roles; everything untagged is an artifact.
+A tag's ID joins what it names over pages, and lets the writer say more:
+
+```rust
+use otf_pdf::write::{TableScope, TagAttributes, UaProfile, scene::ContentTag};
+use otf_pdf::write::Info;
+
+let mut writer = PdfWriter::new();
+writer.set_ua_profile(UaProfile::Ua1)?; // optional: PDF/UA-1, before any page
+writer.set_info(Info { title: Some("Report".into()), ..Info::default() });
+writer.set_lang("en-GB")?;
+
+// While drawing the scene:
+b.push_tag(&ContentTag { id: Some("year"), ..ContentTag::role("TH") })?;
+// ... the cell's text ...
+b.pop_tag()?;
+
+// Once the page is added:
+writer.set_tag_attributes("year", TagAttributes::new().scope(TableScope::Column));
+writer.add_tagged_link(0, area, Target::uri("https://example.com"), "site")?;
+```
+
+With the profile, `finish` refuses a document that does not meet it
+(`Error::NotAccessible`), listing every violation with its element, such as
+`Figure "chart" on page 2 has no alternate text (7.3)`. On any `Document`,
+`structure` reads the tree and `set_structure` writes it back edited.
+
+For archiving, `writer.set_pdfa_profile(PdfA::A2u)?` writes PDF/A-1, -2 or -3
+at level b, u (not part 1) or a, with an sRGB output intent. PDF/A-1 has no
+transparency, so what uses it is refused by name, and it is saved with
+`SaveOptions::for_pdfa(profile)`. It goes with the PDF/UA profile.
+`finish` refuses what PDF/A forbids (`Error::NotArchival`), and so does
+`save` after later edits or with encryption (`Error::NotPdfA`). Files can be
+attached to PDF/A-3 with a `relationship` and a `mime_type`.
 
 For print, give a page its trim and bleed (and crop or art) boxes, also in
 scene units. Here an A4 piece has 3 mm of bleed on a 216 × 303 mm page:

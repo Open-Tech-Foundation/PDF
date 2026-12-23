@@ -6,12 +6,13 @@
 //! A font drawn at a variable-font position is its own face, embedded as a
 //! static instance at that position (D42).
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
 use std::sync::OnceLock;
 
-use otf_2d_engine_scene::{FontIdentity, FontRef, Scene};
-use otf_fonts_core::{Font, GlyphId, Instance, OutlineFormat, Style, Tag, Variations};
+use otf_2d_engine_geom::Rect;
+use otf_2d_engine_scene::{FontIdentity, FontRef, GlyphRunView, Scene};
+use otf_fonts_core::{Font, GlyphId, Instance, OutlineFormat, Pen, Style, Tag, Variations};
 use otf_fonts_subset::{GlyphSet, Subset, SubsetOptions, subset};
 use otf_pdf_doc::Store;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, PdfString, Stream};
@@ -91,6 +92,39 @@ impl Fonts {
         Ok(face)
     }
 
+    /// The font given for `handle`.
+    pub fn font(&self, handle: FontRef) -> Option<&Font> {
+        self.registry.get(&handle)
+    }
+
+    /// The bounds of a run's glyphs in its own space, emboldening and slant
+    /// included; `None` when its font cannot be measured.
+    pub fn run_bounds(&self, run: &GlyphRunView<'_>) -> Option<Rect> {
+        let font = self.registry.get(&run.font())?;
+        let options = run.options();
+        let instance = font
+            .instance(run.size(), &location(font, run.variations())?)
+            .ok()?;
+        let mut measured: HashMap<u32, Option<Rect>> = HashMap::new();
+        let mut all: Option<Rect> = None;
+        for glyph in run.glyphs() {
+            let own = measured.entry(glyph.id).or_insert_with(|| {
+                let mut pen = Measure::default();
+                instance.outline(GlyphId(glyph.id), &mut pen).ok()?;
+                pen.0.bounds()
+            });
+            let Some(b) = *own else { continue };
+            let slant = f64::from(options.synthetic_skew).abs() * b.y0.abs().max(b.y1.abs());
+            let bold = f64::from(options.synthetic_bold) * f64::from(run.size());
+            let (x, y) = (f64::from(glyph.x), f64::from(glyph.y));
+            // Outlines are y up, the run y down.
+            let placed = Rect::new(x + b.x0 - slant, y - b.y1, x + b.x1 + slant, y - b.y0)
+                .inflate(bold.max(0.0));
+            all = Some(all.map_or(placed, |a| a.union(placed)));
+        }
+        Some(all.unwrap_or(Rect::new(0.0, 0.0, 0.0, 0.0)))
+    }
+
     pub fn get_mut(&mut self, face: usize) -> Option<&mut FontEntry> {
         self.faces.get_mut(face)
     }
@@ -99,6 +133,29 @@ impl Fonts {
     pub fn faces(&self) -> &[FontEntry] {
         &self.faces
     }
+}
+
+/// Collects an outline's points; a curve lies within its own.
+#[derive(Default)]
+struct Measure(crate::cast::Points);
+
+impl Pen for Measure {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.add(f64::from(x), f64::from(y));
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.move_to(x, y);
+    }
+    fn quad_to(&mut self, cx: f32, cy: f32, x: f32, y: f32) {
+        self.move_to(cx, cy);
+        self.move_to(x, y);
+    }
+    fn curve_to(&mut self, cx0: f32, cy0: f32, cx1: f32, cy1: f32, x: f32, y: f32) {
+        self.move_to(cx0, cy0);
+        self.move_to(cx1, cy1);
+        self.move_to(x, y);
+    }
+    fn close(&mut self) {}
 }
 
 /// `coords` as a location (read by `otf-fonts`: the font's axes in `fvar`
@@ -135,9 +192,12 @@ pub(crate) struct FontEntry {
     /// The glyphs drawn, with the text each stands for where known.
     pub glyphs: GlyphSet,
     used: bool,
-    /// The glyphs the font's cmap maps a character to, built when first
-    /// asked.
-    encoded: OnceLock<HashSet<u32>>,
+    /// The glyphs the font's cmap maps a character to, with the first such
+    /// character, built when first asked.
+    encoded: OnceLock<HashMap<u32, char>>,
+    /// What `ToUnicode` gives glyphs whose text is in `/ActualText` alone,
+    /// where a profile wants every glyph mapped (D54).
+    stand_ins: BTreeMap<u16, String>,
 }
 
 impl FontEntry {
@@ -152,6 +212,7 @@ impl FontEntry {
             glyphs: GlyphSet::new(),
             used: false,
             encoded: OnceLock::new(),
+            stand_ins: BTreeMap::new(),
         }
     }
 
@@ -159,9 +220,37 @@ impl FontEntry {
     /// fall back to the embedded font's cmap for a glyph `ToUnicode` does
     /// not cover, so such a glyph has text unless it is given none.
     pub fn is_encoded(&self, glyph: u16) -> bool {
+        self.character(glyph).is_some()
+    }
+
+    /// The first character the font's cmap maps to `glyph`.
+    fn character(&self, glyph: u16) -> Option<char> {
         self.encoded
-            .get_or_init(|| self.font.chars().map(|(_, g)| g.0).collect())
-            .contains(&u32::from(glyph))
+            .get_or_init(|| {
+                let mut map = HashMap::new();
+                for (c, g) in self.font.chars() {
+                    map.entry(g.0).or_insert(c);
+                }
+                map
+            })
+            .get(&u32::from(glyph))
+            .copied()
+    }
+
+    /// Gives `glyph`, drawn under `/ActualText`, a `ToUnicode` entry for
+    /// readers that want one of every glyph: the character the font has it
+    /// for, or else `text`, or for a part of a cluster that stands for
+    /// nothing alone, a zero-width space. Text it has on its own comes
+    /// first.
+    pub fn stand_in(&mut self, glyph: u16, text: Option<&str>) {
+        if self.stand_ins.contains_key(&glyph) {
+            return;
+        }
+        let text = match self.character(glyph).filter(|c| !is_private_use(*c)) {
+            Some(c) => c.to_string(),
+            None => text.unwrap_or("\u{200b}").to_owned(),
+        };
+        self.stand_ins.insert(glyph, text);
     }
 
     /// Whether no glyph of this face has been drawn.
@@ -198,6 +287,11 @@ impl FontEntry {
     }
 }
 
+/// Whether `c` is in a private use area, where it means what one font says.
+pub(crate) fn is_private_use(c: char) -> bool {
+    matches!(u32::from(c), 0xE000..=0xF8FF | 0xF0000..)
+}
+
 /// The resource name of face `face`.
 pub(crate) fn resource_name(face: usize) -> Name {
     Name::from(format!("F{face}").as_str())
@@ -213,7 +307,7 @@ pub(crate) struct Embedded {
 }
 
 /// Subsets `entry` to the glyphs drawn and writes its objects to `store`.
-pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
+pub(crate) fn embed(store: &mut Store, entry: &FontEntry, cid_set: bool) -> Result<Embedded> {
     let info = entry.font.info();
     let mut options = SubsetOptions::default();
     // A position other than the default is pinned; so is a CFF2 font at
@@ -326,6 +420,27 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
     let stem = 50.0 + (weight / 65.0).powi(2);
     descriptor.insert("StemV", Object::Real(stem.round()));
     descriptor.insert(file_key, file);
+    if cid_set {
+        // One bit a CID, the first the highest.
+        let mut bits = Vec::new();
+        for new in 0..sub.widths().len() {
+            let Some(cid) = u32::try_from(new).ok().and_then(|n| code(GlyphId(n))) else {
+                continue;
+            };
+            let at = usize::from(cid / 8);
+            if bits.len() <= at {
+                bits.resize(at + 1, 0u8);
+            }
+            if let Some(byte) = bits.get_mut(at) {
+                *byte |= 0x80 >> (cid % 8);
+            }
+        }
+        let set = store.add(Object::Stream(Stream {
+            dict: Dict::new(),
+            raw: bits.into(),
+        }))?;
+        descriptor.insert("CIDSet", set);
+    }
     let descriptor = store.add(Object::Dict(descriptor))?;
 
     // The CID font.
@@ -360,9 +475,19 @@ pub(crate) fn embed(store: &mut Store, entry: &FontEntry) -> Result<Embedded> {
     }
     let cid = store.add(Object::Dict(cid))?;
 
+    let mut texts: BTreeMap<u16, &str> = sub
+        .to_unicode()
+        .filter(|(_, t)| !t.is_empty())
+        .filter_map(|(g, t)| Some((code(g)?, t)))
+        .collect();
+    for (old, text) in &entry.stand_ins {
+        if let Some(c) = codes.get(old) {
+            texts.entry(*c).or_insert(text);
+        }
+    }
     let to_unicode = store.add(Object::Stream(Stream {
         dict: Dict::new(),
-        raw: to_unicode_cmap(sub.to_unicode().filter_map(|(g, t)| Some((code(g)?, t))))
+        raw: to_unicode_cmap(texts.iter().map(|(c, t)| (*c, *t)))
             .into_bytes()
             .into(),
     }))?;

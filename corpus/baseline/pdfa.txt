@@ -1,0 +1,13 @@
+# Known pdfa failures in the external corpus. May only shrink.
+# Regenerate: OTF_PDF_UPDATE_BASELINE=1 cargo test --test corpus
+external/verapdf/PDF_A-1b/6.2 Graphics/6.2.5 Form XObjects/veraPDF test suite 6-2-5-t02-pass-a.pdf
+external/verapdf/PDF_A-1b/6.2 Graphics/6.2.5 Form XObjects/veraPDF test suite 6-2-5-t03-pass-a.pdf
+external/verapdf/PDF_A-1b/6.5 Annotations/6.5.3 Annotation dictionaries/veraPDF test suite 6-5-3-t01-pass-a.pdf
+external/verapdf/PDF_A-2b/6.1 File structure/6.1.12 Permissions/veraPDF test suite 6-1-12-t02-pass-a.pdf
+external/verapdf/PDF_A-2b/6.2 Graphics/6.2.10 Transparency/veraPDF test suite 6-2-10-t05-pass-a.pdf
+external/verapdf/PDF_A-2b/6.3 Annotations/6.3.3 Annotation appearances/veraPDF test suite 6-3-3-t02-pass-a.pdf
+external/verapdf/PDF_A-2b/6.3 Annotations/6.3.3 Annotation appearances/veraPDF test suite 6-3-3-t02-pass-b.pdf
+external/verapdf/PDF_A-2b/6.4 Interactive forms/6.4.1 General/veraPDF test suite 6-4-1-t02-pass-a.pdf
+external/verapdf/PDF_A-2u/6.2 Graphics/6.2.11 Fonts/6.2.11.7 Unicode character maps/6.2.11.7.2 Level A and Level U conformance/veraPDF test suite 6-2-11-7-2-t02-pass-a.pdf
+external/verapdf/PDF_A-3b/6.8 Embedded files/veraPDF test suite 6-8-t02-pass-d.pdf
+external/verapdf/PDF_A-3b/6.8 Embedded files/veraPDF test suite 6-8-t02-pass-e.pdf

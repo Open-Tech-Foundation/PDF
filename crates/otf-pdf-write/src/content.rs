@@ -14,6 +14,10 @@ pub(crate) struct Content {
     /// `TJ` operations whose strings hold original glyph IDs of a face, two
     /// bytes each, to renumber once the face is subset.
     glyph_ops: Vec<(usize, usize)>,
+    /// The number of this stream on its page, and of its next marked
+    /// content (D53).
+    pub stream: usize,
+    pub next_mcid: u32,
 }
 
 /// A real number operand.
@@ -22,6 +26,28 @@ pub(crate) fn num(v: f64) -> Object {
 }
 
 impl Content {
+    /// An empty stream, number `stream` of its page.
+    pub fn numbered(stream: usize) -> Content {
+        Content {
+            stream,
+            ..Content::default()
+        }
+    }
+
+    /// How deep `q` nests.
+    pub fn nesting(&self) -> usize {
+        let (mut depth, mut most) = (0usize, 0);
+        for op in &self.ops {
+            match op.operator.as_slice() {
+                b"q" => depth += 1,
+                b"Q" => depth = depth.saturating_sub(1),
+                _ => {}
+            }
+            most = most.max(depth);
+        }
+        most
+    }
+
     /// Appends `operator` with `operands`.
     pub fn op(&mut self, operator: &[u8], operands: Vec<Object>) {
         self.ops.push(Operation {
@@ -33,6 +59,20 @@ impl Content {
     /// Appends an operator whose operands are all numbers.
     pub fn nums(&mut self, operator: &[u8], values: &[f64]) {
         self.op(operator, values.iter().map(|v| num(*v)).collect());
+    }
+
+    /// Appends the operations of `other`.
+    pub fn append(&mut self, other: Content) {
+        let at = self.ops.len();
+        self.glyph_ops
+            .extend(other.glyph_ops.iter().map(|(i, face)| (i + at, *face)));
+        self.ops.extend(other.ops);
+    }
+
+    /// Whether the two draw the same: the same operations, with the same
+    /// faces' glyphs.
+    pub fn draws_as(&self, other: &Content) -> bool {
+        self.glyph_ops == other.glyph_ops && self.ops == other.ops
     }
 
     /// `cm` with `transform`.
