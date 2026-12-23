@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.6.0] - 2026-12-23
+
 ### Added
 - **otf-pdf-write:** What 2D-Engine 0.5 and 0.6 scenes add (D56). All 16
   blend modes are written as `/BM`; isolated and knockout layers as
