@@ -424,3 +424,10 @@ As in Fonts, 2D-Engine and Pixels.
 - **One configuration**, named, listing every layer, without automatic states, as PDF/A-2 and PDF/UA-1 ask. So no separate state for printing.
 - **A text clip** is drawn with the text it repeats (D56) only if no tag is between them in a document with layers: a reader that skips hidden text skips its clip too.
 - **A drop shadow** is one image for its whole group, so a layer hidden inside it keeps its shadow.
+
+## D64: Palettes and stencils
+- **Palette.** An image of 256 colours or fewer, that would take fewer bits a pixel, is compressed both ways, and written as `Indexed` when that and its palette are smaller. Greys gain only below 8 bits. The colours are in order of value, so the same image gives the same bytes. Its soft mask, if it has one, and its ICC profile (the palette's base) stay.
+- **Stencil.** An image whose pixels are each opaque in one colour or fully transparent is an `ImageMask` of one bit, painted in that colour. It needs no soft mask, and so is no transparency: PDF/A-1 takes it, and its page needs no blending group.
+- **Not stencils:** an image in an ICC profile, as the colour a page sets is in a device's space, and one with partly transparent edges, which a stencil would make hard.
+- Smooth sampling is still asked for with `/Interpolate`. A stencil's edges stay harder than a soft mask's when it is enlarged, in readers that do not smooth stencils.
+- JPEGs are kept as they are, whatever they show.

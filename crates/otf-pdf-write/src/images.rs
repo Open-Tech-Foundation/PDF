@@ -9,7 +9,9 @@
 //! `otf-pixels` gives them: orientation is the caller's to apply.
 //!
 //! Pixels that carry an ICC profile are written in it (`ICCBased`), not
-//! converted (D61).
+//! converted (D61). One of few colours is written with a palette
+//! (`Indexed`) if that is smaller, and one of a single colour that is there or
+//! not as a stencil (`ImageMask`) painted in it (D64).
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -17,7 +19,7 @@ use std::sync::Arc;
 use otf_2d_engine_scene::{ImageRef, Sampling};
 use otf_pdf_doc::Store;
 use otf_pdf_syntax::filters::flate_encode;
-use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
+use otf_pdf_syntax::{Dict, Name, ObjId, Object, PdfString, Stream};
 use otf_pixels::{
     EncodeOptions, Format, Image, ImageDescriptor, JpegColour, OpenOptions, PixelFormat,
     read_jpeg_header,
@@ -83,6 +85,96 @@ fn usable(profile: &[u8], channels: usize) -> bool {
             == u32::try_from(profile.len()).ok()
 }
 
+/// The colour of `data`'s opaque pixels, if all others are transparent and
+/// it has any of those; black if none is opaque.
+fn stencil(data: &ImageData) -> Option<Vec<u8>> {
+    let ImageData::Samples {
+        gray,
+        color,
+        alpha: Some(alpha),
+        ..
+    } = data
+    else {
+        return None;
+    };
+    let mut found: Option<&[u8]> = None;
+    for (pixel, a) in color.chunks_exact(if *gray { 1 } else { 3 }).zip(alpha) {
+        match a {
+            0 => {}
+            255 if found.is_none_or(|f| f == pixel) => found = Some(pixel),
+            _ => return None,
+        }
+    }
+    Some(found.unwrap_or(&[0]).to_vec())
+}
+
+/// Packs `values`, each of `bits` bits, high bits first, every row of `width`
+/// beginning a byte.
+fn pack(values: impl Iterator<Item = u8>, width: usize, bits: usize) -> Vec<u8> {
+    let row = (width * bits).div_ceil(8);
+    let mut out = Vec::new();
+    for (i, v) in values.enumerate() {
+        let bit = i % width * bits;
+        if bit == 0 {
+            out.resize(out.len() + row, 0);
+        }
+        let at = out.len() - row + bit / 8;
+        if let Some(byte) = out.get_mut(at) {
+            *byte |= v << (8 - bits - bit % 8);
+        }
+    }
+    out
+}
+
+/// Pixels as indices into the colours they have.
+struct Palette {
+    /// The colours, one after another, in order.
+    colors: Vec<u8>,
+    /// Its last index.
+    last: usize,
+    bits: usize,
+    indices: Vec<u8>,
+}
+
+/// `color` with a palette, if it has 256 colours or fewer and that takes
+/// fewer bits for each pixel.
+fn palette(color: &[u8], width: u32, channels: usize) -> Option<Palette> {
+    let mut colors = BTreeMap::new();
+    let mut last: &[u8] = &[];
+    for pixel in color.chunks_exact(channels) {
+        if pixel != last {
+            colors.insert(pixel, 0u8);
+            last = pixel;
+            if colors.len() > 256 {
+                return None;
+            }
+        }
+    }
+    let bits = match colors.len() {
+        0..=2 => 1,
+        3..=4 => 2,
+        5..=16 => 4,
+        _ => 8,
+    };
+    if bits >= channels * 8 {
+        return None;
+    }
+    for (index, place) in colors.values_mut().enumerate() {
+        *place = u8::try_from(index).ok()?;
+    }
+    let pixels = color.chunks_exact(channels);
+    Some(Palette {
+        last: colors.len().checked_sub(1)?,
+        bits,
+        indices: pack(
+            pixels.map(|p| colors.get(p).copied().unwrap_or(0)),
+            width as usize,
+            bits,
+        ),
+        colors: colors.into_keys().flatten().copied().collect(),
+    })
+}
+
 /// An image's pixels, ready to embed.
 #[derive(Debug)]
 pub(crate) enum ImageData {
@@ -111,6 +203,9 @@ pub(crate) struct ImageEntry {
     /// The ICC profile its colours are in, if not the device's.
     icc: Option<Arc<[u8]>>,
     pub intent: Option<RenderingIntent>,
+    /// The one colour of its opaque pixels, if the others are transparent:
+    /// it is a stencil. Grey is one value, RGB three.
+    stencil: Option<Vec<u8>>,
     /// Drawn nearest (`/Interpolate false`), and drawn smooth.
     pub used: [bool; 2],
 }
@@ -133,15 +228,24 @@ impl ImageEntry {
                 }
             }
         };
+        let icc: Option<Arc<[u8]>> = profile.filter(|p| usable(p, channels)).map(Arc::from);
         Self {
+            // The colour of a stencil is the page's to set, in a device's
+            // space.
+            stencil: if icc.is_none() { stencil(&data) } else { None },
             data,
-            icc: profile.filter(|p| usable(p, channels)).map(Arc::from),
+            icc,
             intent: None,
             used: [false; 2],
         }
     }
 
-    /// Whether it is drawn with a soft mask for its alpha.
+    /// The colour to paint it in, if it is written as a stencil.
+    pub fn stencil(&self) -> Option<&[u8]> {
+        self.stencil.as_deref()
+    }
+
+    /// Whether any of it is not opaque.
     pub fn has_alpha(&self) -> bool {
         matches!(self.data, ImageData::Samples { alpha: Some(_), .. })
     }
@@ -399,7 +503,23 @@ pub(crate) fn embed(
         return Ok(out);
     }
     // The samples (and mask) are shared by both sampling variants.
+    let mut indexed = None;
     let (mut base, raw, mask) = match &entry.data {
+        ImageData::Samples {
+            width,
+            height,
+            alpha: Some(alpha),
+            ..
+        } if entry.stencil.is_some() => {
+            let mut d = header(*width, *height, "DeviceGray");
+            d.remove(b"ColorSpace");
+            d.insert("ImageMask", true);
+            d.insert("BitsPerComponent", 1i64);
+            d.insert("Filter", Name::from("FlateDecode"));
+            // A stencil paints where it is 0.
+            let holes = alpha.iter().map(|a| u8::from(*a == 0));
+            (d, flate_encode(&pack(holes, *width as usize, 1))?, None)
+        }
         ImageData::Jpeg {
             bytes,
             width,
@@ -451,7 +571,17 @@ pub(crate) fn embed(
                 }
                 None => None,
             };
-            (d, flate_encode(color)?, mask)
+            let mut raw = flate_encode(color)?;
+            if let Some(p) = palette(color, *width, if *gray { 1 } else { 3 }) {
+                let packed = flate_encode(&p.indices)?;
+                // The palette is written in hexadecimal, in an array.
+                if packed.len() + 2 * p.colors.len() + "[/Indexed  255 <>]".len() < raw.len() {
+                    raw = packed;
+                    d.insert("BitsPerComponent", i64::try_from(p.bits).unwrap_or(8));
+                    indexed = Some((p.last, p.colors));
+                }
+            }
+            (d, raw, mask)
         }
     };
     if let Some(mask) = mask {
@@ -464,7 +594,20 @@ pub(crate) fn embed(
         let space = icc_based(store, profiles, profile, &device)?;
         base.insert("ColorSpace", space);
     }
-    if let Some(intent) = entry.intent {
+    if let Some((last, colors)) = indexed
+        && let Some(space) = base.get(b"ColorSpace").cloned()
+    {
+        base.insert(
+            "ColorSpace",
+            vec![
+                Object::Name(Name::from("Indexed")),
+                space,
+                Object::Int(i64::try_from(last).unwrap_or(255)),
+                Object::String(PdfString::hex(colors)),
+            ],
+        );
+    }
+    if let Some(intent) = entry.intent.filter(|_| entry.stencil.is_none()) {
         base.insert("Intent", Name::from(intent.name()));
     }
     for (smooth, used) in [(false, entry.used[0]), (true, entry.used[1])] {

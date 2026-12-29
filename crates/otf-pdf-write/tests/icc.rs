@@ -343,3 +343,45 @@ fn part_1_refuses_a_newer_profile() {
         "{found}"
     );
 }
+
+/// A stencil, though its image has alpha, and palettes, one of them in a
+/// profile (D64).
+#[test]
+fn stencils_and_palettes_meet_pdfa_1() {
+    let mut w = PdfWriter::new();
+    w.set_pdfa_profile(PdfA::A1b).unwrap();
+    let hole = |i: usize| [0, 90, 200, if i.is_multiple_of(3) { 0 } else { 255 }];
+    let stencil: Vec<u8> = (0..64 * 64).flat_map(hole).collect();
+    let descriptor = ImageDescriptor::new(64, 64, PixelFormat::Rgba8).unwrap();
+    w.add_image(IMG, Image::from_raw(descriptor, stencil).unwrap())
+        .unwrap();
+    let red = |icc| image(PixelFormat::Rgb8, &[255, 0, 0], icc);
+    // Scrambled, so that a palette is smaller.
+    let few = |i: u32| {
+        let n = (i ^ 0x5bd1).wrapping_mul(0x85eb_ca6b);
+        let n = (n ^ (n >> 15)).wrapping_mul(0xc2b2_ae35) >> 16;
+        [u8::try_from(n % 7).unwrap() * 30, 9, 9]
+    };
+    let bars: Vec<u8> = (0..64 * 64).flat_map(few).collect();
+    let descriptor = ImageDescriptor::new(64, 64, PixelFormat::Rgb8).unwrap();
+    let bars = Image::from_raw(descriptor, bars).unwrap();
+    w.add_image(ImageRef(1), bars.clone()).unwrap();
+    let profiled = bars.with_icc_profile(Some(exchanged(true)));
+    w.add_image(ImageRef(2), profiled).unwrap();
+    w.add_image(ImageRef(3), red(None)).unwrap();
+    add_page(&mut w, |b| {
+        for i in 0..4 {
+            draw(b, ImageRef(i));
+        }
+    });
+    let bytes = save(w);
+    write("1b", "pass-stencil.pdf", &bytes);
+    let doc = open(&bytes);
+    let found = images(&doc);
+    assert_eq!(found[0].dict.get(b"ImageMask"), Some(&Object::Bool(true)));
+    let space = found[2].dict.get(b"ColorSpace").unwrap();
+    let space = space.as_array().unwrap();
+    assert_eq!(space[0], Object::Name("Indexed".into()));
+    let base = doc.store().resolve(&space[1]);
+    assert_eq!(base.as_array().unwrap()[0], Object::Name("ICCBased".into()));
+}

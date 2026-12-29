@@ -1216,7 +1216,11 @@ impl<'w> PageWriter<'w> {
             .ok_or(Error::MissingImage(image))?;
         let (w, h) = entry.size();
         let (w, h) = (f64::from(w), f64::from(h));
-        if entry.has_alpha() {
+        if let Some(color) = entry.stencil() {
+            // Paint through holes: no transparency.
+            let color: Vec<f64> = color.iter().map(|v| f64::from(*v) / 255.0).collect();
+            content.nums(if color.len() == 1 { b"g" } else { b"rg" }, &color);
+        } else if entry.has_alpha() {
             self.transparent = true;
             self.marks.note(Note::Transparency(transparency::IMAGE));
         }

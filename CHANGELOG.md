@@ -26,6 +26,11 @@ versioning: [SemVer](https://semver.org/).
   A scene puts content in one with a content tag of the role `OC`
   (`LAYER_ROLE`), written as marked content `/OC`. Poppler and pdf.js hide
   the ones that are off. PDF/A-1 refuses them.
+- **otf-pdf-write:** an image of 256 colours or fewer is written with a
+  palette (`Indexed`, 1 to 8 bits a pixel) when that is smaller, and one
+  whose pixels are all one colour or fully transparent as a stencil
+  (`ImageMask`) painted in it, which is no transparency, so PDF/A-1 takes it
+  (D64). `otf-pixels` decodes both to the pixels given.
 
 ### Changed
 - **otf-pdf-write:** `add_encoded_image` no longer converts an image to sRGB

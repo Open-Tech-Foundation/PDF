@@ -427,8 +427,20 @@ fuzz_target!(|data: &[u8]| {
     }
     // ImageRef(0) is a small image with alpha, or sometimes arbitrary encoded
     // bytes (JPEG passthrough or decode); ImageRef(1) is never added.
-    let small = ImageDescriptor::new(2, 2, PixelFormat::Rgba8)
-        .and_then(|d| Image::from_raw(d, (0..16).map(|i| i * 17).collect()));
+    // Or one of few colours, or one colour with holes: a palette, a stencil.
+    let pixels: Vec<u8> = match b.u8() % 4 {
+        kind @ 0..2 => {
+            let dark = [b.u8(), 0, 0, 255];
+            let light = [9, 9, 9, if kind == 0 { 0 } else { 255 }];
+            let of = b.u8() % 7 + 2;
+            (0..=255u8)
+                .flat_map(|i| if i % of == 0 { dark } else { light })
+                .collect()
+        }
+        _ => (0..1024u32).map(|i| (i * 17 % 256) as u8).collect(),
+    };
+    let small =
+        ImageDescriptor::new(16, 16, PixelFormat::Rgba8).and_then(|d| Image::from_raw(d, pixels));
     if let Ok(small) = small {
         // Sometimes in a profile that is no more than a header, or less.
         let small = if b.u8() % 4 == 1 {

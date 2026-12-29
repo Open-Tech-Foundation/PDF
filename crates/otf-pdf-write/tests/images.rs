@@ -418,3 +418,334 @@ fn refusals() {
         ));
     }
 }
+
+// ----------------------------------------------- palettes and stencils (D64)
+
+/// A PNG chunk with its checksum.
+fn chunk(kind: &[u8; 4], data: &[u8]) -> Vec<u8> {
+    let mut out = u32::try_from(data.len()).unwrap().to_be_bytes().to_vec();
+    out.extend(kind);
+    out.extend(data);
+    let mut crc = u32::MAX;
+    for byte in &out[4..] {
+        crc ^= u32::from(*byte);
+        for _ in 0..8 {
+            crc = (crc >> 1) ^ (0xedb8_8320 & (crc & 1).wrapping_neg());
+        }
+    }
+    out.extend((!crc).to_be_bytes());
+    out
+}
+
+/// What an `Indexed` or `ImageMask` image holds, as `otf-pixels` decodes it:
+/// its packed samples and its palette put in a PNG, which packs them alike.
+/// A stencil is black where it paints and transparent where it does not.
+fn through_pixels(doc: &Document, image: &Stream) -> Vec<u8> {
+    let int = |key: &[u8]| image.dict.get(key).unwrap().as_int().unwrap();
+    let (width, height, bits) = (int(b"Width"), int(b"Height"), int(b"BitsPerComponent"));
+    let mut palette = vec![0; 6];
+    let mut transparency = vec![255, 0];
+    if image.dict.get(b"ImageMask") != Some(&Object::Bool(true)) {
+        let space = doc.store().resolve(image.dict.get(b"ColorSpace").unwrap());
+        let space = space.as_array().unwrap();
+        assert_eq!(space[0], Object::Name("Indexed".into()));
+        let Object::String(colors) = &space[3] else {
+            panic!("{space:?}");
+        };
+        let gray = space[1] == Object::Name("DeviceGray".into());
+        let channels = if gray { 1 } else { 3 };
+        let last = usize::try_from(space[2].as_int().unwrap()).unwrap();
+        assert_eq!(colors.bytes.len(), (last + 1) * channels);
+        palette = colors
+            .bytes
+            .chunks(channels)
+            .flat_map(|c| [c[0], c[c.len() / 2], c[c.len() - 1]])
+            .collect();
+        transparency = vec![255];
+    }
+    let samples = doc.store().decode_stream(image).unwrap().data;
+    let row = usize::try_from((width * bits + 7) / 8).unwrap();
+    assert_eq!(samples.len(), row * usize::try_from(height).unwrap());
+    // Every row is preceded by its filter: none.
+    let filtered: Vec<u8> = samples
+        .chunks(row)
+        .flat_map(|r| [&[0], r].concat())
+        .collect();
+    let mut head = Vec::new();
+    for side in [width, height] {
+        head.extend(u32::try_from(side).unwrap().to_be_bytes());
+    }
+    head.extend([u8::try_from(bits).unwrap(), 3, 0, 0, 0]);
+    let packed = otf_pdf_syntax::filters::flate_encode(&filtered).unwrap();
+    let png = [
+        b"\x89PNG\r\n\x1a\n".to_vec(),
+        chunk(b"IHDR", &head),
+        chunk(b"PLTE", &palette),
+        chunk(b"tRNS", &transparency),
+        chunk(b"IDAT", &packed),
+        chunk(b"IEND", &[]),
+    ]
+    .concat();
+    Image::from_stream(std::io::Cursor::new(png))
+        .unwrap()
+        .to_pixel_format(PixelFormat::Rgba8)
+        .output(Format::Raw, EncodeOptions::default())
+        .bytes()
+        .unwrap()
+}
+
+/// `width` × `height` pixels, each what `pixel` says for its place.
+fn drawn(
+    width: u32,
+    height: u32,
+    format: PixelFormat,
+    pixel: impl Fn(u32) -> Vec<u8>,
+) -> (Image, Vec<u8>) {
+    let pixels: Vec<u8> = (0..width * height).flat_map(pixel).collect();
+    let descriptor = ImageDescriptor::new(width, height, format).unwrap();
+    (Image::from_raw(descriptor, pixels.clone()).unwrap(), pixels)
+}
+
+/// A page the image covers, one point for each pixel.
+fn covered(image: Image) -> Vec<u8> {
+    page(
+        |w| w.add_image(IMG, image).unwrap(),
+        |b| {
+            b.draw_image(IMG, Affine::IDENTITY, Sampling::Nearest, 1.0)
+                .unwrap();
+        },
+    )
+    .unwrap()
+}
+
+/// The page as poppler's Cairo backend shows it, RGBA: unlike `pdftoppm`, it
+/// does not resample an image that has a pixel for each of the page's.
+fn cairo(bytes: &[u8], name: &str) -> Option<Vec<u8>> {
+    let dir = std::env::temp_dir().join("otf-pdf-write-images");
+    std::fs::create_dir_all(&dir).ok()?;
+    let path = dir.join(name);
+    std::fs::write(&path, bytes).ok()?;
+    let out = Command::new("pdftocairo")
+        .args(["-r", "72", "-png", "-singlefile"])
+        .arg(&path)
+        .arg("-")
+        .output()
+        .ok()?;
+    assert!(out.status.success(), "pdftocairo failed on {name}");
+    let image = Image::from_stream(std::io::Cursor::new(out.stdout)).unwrap();
+    let rgba = image.to_pixel_format(PixelFormat::Rgba8);
+    Some(
+        rgba.output(Format::Raw, EncodeOptions::default())
+            .bytes()
+            .unwrap(),
+    )
+}
+
+/// Scrambles `i`, so that nothing compresses by its order.
+fn scatter(i: u32) -> u32 {
+    let mut n = i.wrapping_add(0x9e37_79b9);
+    for by in [0x85eb_ca6b, 0xc2b2_ae35] {
+        n = (n ^ (n >> 15)).wrapping_mul(by);
+    }
+    n >> 16
+}
+
+#[test]
+fn few_colours_are_written_with_a_palette() {
+    // A width no number of bits fills, so that rows end inside a byte.
+    let (width, height) = (97, 90);
+    for (count, bits) in [
+        (1, 1),
+        (2, 1),
+        (3, 2),
+        (4, 2),
+        (5, 4),
+        (16, 4),
+        (17, 8),
+        (256, 8),
+    ] {
+        let color = |i: u32| {
+            let n = u8::try_from(scatter(i) % count).unwrap();
+            vec![n.wrapping_mul(37), 255 - n, n]
+        };
+        let (image, pixels) = drawn(width, height, PixelFormat::Rgb8, color);
+        let bytes = covered(image);
+        let doc = open(&bytes);
+        let (_, image) = &images(&doc)[0];
+        assert_eq!(
+            image.dict.get(b"BitsPerComponent"),
+            Some(&Object::Int(bits)),
+            "{count} colours"
+        );
+        let expected: Vec<u8> = pixels
+            .chunks(3)
+            .flat_map(|p| [p[0], p[1], p[2], 255])
+            .collect();
+        assert!(through_pixels(&doc, image) == expected, "{count} colours");
+        // Smaller than the samples themselves, palette and all.
+        let plain = otf_pdf_syntax::filters::flate_encode(&pixels).unwrap();
+        assert!(image.raw.len() < plain.len(), "{count} colours");
+        if let Some(shown) = cairo(&bytes, &format!("palette-{count}.pdf")) {
+            for (y, row) in expected.chunks(width as usize * 4).enumerate() {
+                assert!(shown[y * 400..].starts_with(row), "{count}, row {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn few_greys_take_fewer_bits() {
+    let grey = |i: u32| vec![[10u8, 90, 200][scatter(i) as usize % 3]];
+    let (image, pixels) = drawn(97, 90, PixelFormat::Gray8, grey);
+    let doc = open(&covered(image));
+    let (_, image) = &images(&doc)[0];
+    assert_eq!(image.dict.get(b"BitsPerComponent"), Some(&Object::Int(2)));
+    let expected: Vec<u8> = pixels.iter().flat_map(|p| [*p, *p, *p, 255]).collect();
+    assert!(through_pixels(&doc, image) == expected);
+}
+
+#[test]
+fn a_palette_must_be_smaller() {
+    let device = |image: Image, space: &str| {
+        let doc = open(&covered(image));
+        let (_, image) = &images(&doc)[0];
+        assert_eq!(
+            image.dict.get(b"ColorSpace"),
+            Some(&Object::Name(space.into()))
+        );
+        assert_eq!(image.dict.get(b"BitsPerComponent"), Some(&Object::Int(8)));
+    };
+    // 257 colours; too few pixels to pay for a palette; and as many greys as
+    // take all eight bits anyway.
+    let colors = |i: u32| {
+        let n = u16::try_from(i % 257).unwrap().to_be_bytes();
+        vec![n[0], n[1], 7]
+    };
+    device(drawn(97, 90, PixelFormat::Rgb8, colors).0, "DeviceRGB");
+    let few = |i: u32| vec![u8::try_from(i).unwrap(), 1, 2];
+    device(drawn(3, 2, PixelFormat::Rgb8, few).0, "DeviceRGB");
+    let greys = |i: u32| vec![u8::try_from(scatter(i) % 17).unwrap()];
+    device(drawn(97, 90, PixelFormat::Gray8, greys).0, "DeviceGray");
+}
+
+#[test]
+fn a_palette_keeps_its_soft_mask() {
+    let faded = |i: u32| {
+        let n = scatter(i);
+        let color = if n.is_multiple_of(2) {
+            [255, 0, 0]
+        } else {
+            [0, 0, 255]
+        };
+        [&color[..], &[u8::try_from(n % 200).unwrap()]].concat()
+    };
+    let (image, pixels) = drawn(97, 90, PixelFormat::Rgba8, faded);
+    let doc = open(&covered(image));
+    let (_, image) = &images(&doc)[0];
+    assert_eq!(image.dict.get(b"BitsPerComponent"), Some(&Object::Int(1)));
+    let Object::Stream(mask) = doc.store().resolve(image.dict.get(b"SMask").unwrap()) else {
+        panic!("no mask");
+    };
+    let alpha = doc.store().decode_stream(&mask).unwrap().data;
+    for ((was, is), a) in pixels
+        .chunks(4)
+        .zip(through_pixels(&doc, image).chunks(4))
+        .zip(alpha)
+    {
+        assert_eq!((&was[..3], was[3]), (&is[..3], a));
+    }
+}
+
+/// Pixels there or not, all of one colour: a glyph's bitmap, a signature.
+fn holes(i: u32) -> Vec<u8> {
+    if scatter(i).is_multiple_of(3) {
+        vec![0, 128, 255, 255]
+    } else {
+        // Whatever is under a hole is not seen.
+        vec![u8::try_from(i % 256).unwrap(), 9, 9, 0]
+    }
+}
+
+#[test]
+fn one_colour_with_holes_is_a_stencil() {
+    let (image, pixels) = drawn(97, 90, PixelFormat::Rgba8, holes);
+    let bytes = covered(image);
+    let doc = open(&bytes);
+    let (_, image) = &images(&doc)[0];
+    assert_eq!(image.dict.get(b"ImageMask"), Some(&Object::Bool(true)));
+    assert!(image.dict.get(b"SMask").is_none() && image.dict.get(b"ColorSpace").is_none());
+    let decoded = through_pixels(&doc, image);
+    for (was, is) in pixels.chunks(4).zip(decoded.chunks(4)) {
+        assert_eq!(was[3], is[3]);
+    }
+    // No transparency: PDF/A-1 would take it, and the page needs no group.
+    let page = &doc.pages().unwrap()[0];
+    assert!(page.dict.get(b"Group").is_none());
+    if let Some(r) = render(&bytes, "stencil.pdf") {
+        for y in 0..90 {
+            for x in 0..97 {
+                let p = &pixels[(y * 97 + x) * 4..][..4];
+                let expected = if p[3] == 255 {
+                    [p[0], p[1], p[2]]
+                } else {
+                    WHITE
+                };
+                assert!(near(r.at(x, y), expected, 1), "at {x}, {y}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_not_a_stencil_keeps_a_soft_mask() {
+    let masked = |image: Image| {
+        let doc = open(&covered(image));
+        let (_, image) = &images(&doc)[0];
+        assert!(image.dict.get(b"SMask").is_some() && image.dict.get(b"ImageMask").is_none());
+    };
+    // Two colours, and one colour that is partly there.
+    masked(quadrants());
+    let soft = |i: u32| vec![0, 0, 0, if i == 5 { 128 } else { 255 }];
+    masked(drawn(4, 4, PixelFormat::Rgba8, soft).0);
+}
+
+#[test]
+fn a_stencil_with_nothing_in_it_draws_nothing() {
+    let (image, _) = drawn(20, 20, PixelFormat::GrayA8, |_| vec![0, 0]);
+    let bytes = covered(image);
+    let doc = open(&bytes);
+    assert!(images(&doc)[0].1.dict.get(b"ImageMask").is_some());
+    if let Some(r) = render(&bytes, "nothing.pdf") {
+        assert!(near(r.at(10, 10), WHITE, 0));
+    }
+}
+
+#[test]
+fn a_stencil_fades_and_fills_paths() {
+    let (image, _) = drawn(2, 2, PixelFormat::GrayA8, |i| {
+        vec![0, if i < 2 { 255 } else { 0 }]
+    });
+    let bytes = page(
+        |w| w.add_image(IMG, image).unwrap(),
+        |b| {
+            b.draw_image(IMG, Affine::scale(20.0), Sampling::Nearest, 0.5)
+                .unwrap();
+            let paint = Paint::Image {
+                image: IMG,
+                transform: TransformRef::NONE,
+                sampling: Sampling::Nearest,
+            };
+            let at = Affine::translate(otf_pdf_write::geom::Vec2::new(50.0, 0.0));
+            let scaled = at * Affine::scale(20.0);
+            b.fill(FillRule::NonZero, scaled, &paint, &rect(0.0, 0.0, 1.0, 2.0))
+                .unwrap();
+        },
+    )
+    .unwrap();
+    if let Some(r) = render(&bytes, "faded.pdf") {
+        assert!(near(r.at(20, 10), [127; 3], 2), "{:?}", r.at(20, 10));
+        assert!(near(r.at(20, 30), WHITE, 0));
+        assert!(near(r.at(60, 10), [0; 3], 0));
+        assert!(near(r.at(80, 10), WHITE, 0));
+    }
+}
