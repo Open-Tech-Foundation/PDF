@@ -61,7 +61,8 @@ versioning: [SemVer](https://semver.org/).
 - `cargo deny` is a gate (`tsr deny`) and a CI job (D60).
 - Every fuzz target reports how many inputs reach what it tests, and
   `tsr fuzz` fails one under 20% (D60). The targets that read PDFs damage
-  valid files and build pages around their input to get there.
+  valid files and build pages around their input to get there. Half the inputs
+  of the text target are the content of a page.
 
 ## [0.6.0] - 2026-12-23
 

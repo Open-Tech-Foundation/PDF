@@ -72,7 +72,7 @@ pub fn pdf(data: &[u8]) -> Vec<u8> {
 
 /// A one-page file with `content` between text operators, in a font whose
 /// `ToUnicode` is the same bytes, so that both parsers see them.
-fn page(content: &[u8]) -> Vec<u8> {
+pub fn page(content: &[u8]) -> Vec<u8> {
     let half = content.len() / 2;
     let (map, drawn) = content.split_at(half);
     let mut out = b"%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n\
