@@ -22,7 +22,7 @@ use otf_pdf_write::scene::{
 };
 use otf_pdf_write::{
     Bookmark, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfA, PdfWriter,
-    TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
+    RenderingIntent, TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
 };
 
 /// Reads the input front to back; past its end, zeros.
@@ -392,7 +392,27 @@ fuzz_target!(|data: &[u8]| {
     let small = ImageDescriptor::new(2, 2, PixelFormat::Rgba8)
         .and_then(|d| Image::from_raw(d, (0..16).map(|i| i * 17).collect()));
     if let Ok(small) = small {
+        // Sometimes in a profile that is no more than a header, or less.
+        let small = if b.u8() % 4 == 1 {
+            let mut profile = vec![0; 132];
+            profile[3] = 132;
+            profile[8] = b.u8() % 6;
+            profile[12..20].copy_from_slice(b"mntrRGB ");
+            profile[36..40].copy_from_slice(b"acsp");
+            profile.truncate(usize::from(b.u8()).max(100));
+            small.with_icc_profile(Some(profile))
+        } else {
+            small
+        };
         let _ = w.add_image(ImageRef(0), small);
+        let intent = [
+            RenderingIntent::Perceptual,
+            RenderingIntent::Saturation,
+            RenderingIntent::AbsoluteColorimetric,
+        ]
+        .get(usize::from(b.u8() % 6));
+        w.set_image_intent(ImageRef(0), intent.copied())
+            .expect("an image was added");
     }
     if b.u8() % 8 == 1 {
         let len = usize::from(b.u16() % 2048);

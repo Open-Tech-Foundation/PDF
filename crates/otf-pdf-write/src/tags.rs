@@ -264,6 +264,8 @@ pub(crate) enum Note {
     PrivateUse,
     /// A colour in `DeviceCMYK`.
     Cmyk,
+    /// An image in an ICC profile of a version the profile's PDF lacks.
+    NewerIcc,
     /// Transparency, and what brings it.
     Transparency(&'static str),
 }
@@ -277,6 +279,10 @@ impl Note {
             Note::Cmyk => {
                 "uses CMYK, or a spot colour with a CMYK alternate; \
                  the output intent is sRGB"
+            }
+            Note::NewerIcc => {
+                "has an image in an ICC profile of a later version than \
+                 the PDF/A part allows; convert it to sRGB"
             }
             Note::Transparency(feature) => feature,
         }
@@ -293,6 +299,8 @@ pub(crate) struct Wants {
     pub notdef: bool,
     pub private_use: bool,
     pub cmyk: bool,
+    /// The newest major version of ICC profile allowed, if there is one.
+    pub newest_icc: Option<u8>,
     pub transparency: bool,
 }
 
@@ -304,6 +312,11 @@ impl Marks {
             page,
             ..Marks::default()
         }
+    }
+
+    /// Whether an ICC profile of major version `version` is too new.
+    pub fn too_new(&self, version: u8) -> bool {
+        self.wants.newest_icc.is_some_and(|newest| version > newest)
     }
 
     /// Whether every glyph must have its text.
@@ -318,6 +331,7 @@ impl Marks {
             Note::Notdef => self.wants.notdef,
             Note::PrivateUse => self.wants.private_use,
             Note::Cmyk => self.wants.cmyk,
+            Note::NewerIcc => self.wants.newest_icc.is_some(),
             Note::Transparency(_) => self.wants.transparency,
         };
         if !wanted {

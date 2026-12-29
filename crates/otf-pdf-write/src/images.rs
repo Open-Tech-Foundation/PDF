@@ -7,12 +7,21 @@
 //! RGB and compressed with Flate; alpha, which `otf-pixels` keeps straight,
 //! becomes a soft mask (`/SMask`). Rows are the image's stored rows, as
 //! `otf-pixels` gives them: orientation is the caller's to apply.
+//!
+//! Pixels that carry an ICC profile are written in it (`ICCBased`), not
+//! converted (D61).
+
+use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use otf_2d_engine_scene::{ImageRef, Sampling};
 use otf_pdf_doc::Store;
 use otf_pdf_syntax::filters::flate_encode;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
-use otf_pixels::{EncodeOptions, Format, Image, JpegColour, PixelFormat, read_jpeg_header};
+use otf_pixels::{
+    EncodeOptions, Format, Image, ImageDescriptor, JpegColour, OpenOptions, PixelFormat,
+    read_jpeg_header,
+};
 
 use crate::{Error, Result};
 
@@ -26,6 +35,52 @@ pub(crate) enum JpegSpace {
     Cmyk {
         inverted: bool,
     },
+}
+
+/// How a reader fits an image's colours into what it shows them on
+/// (ISO 32000-1, 8.6.5.8): the image's `/Intent`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum RenderingIntent {
+    /// Keeps the relations between colours, for photographs.
+    Perceptual,
+    /// Exact colours but for the white, which is the medium's: what readers
+    /// do when nothing is said.
+    RelativeColorimetric,
+    /// Keeps colours vivid, for charts.
+    Saturation,
+    /// Exact colours, the white included, for proofs.
+    AbsoluteColorimetric,
+}
+
+impl RenderingIntent {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Perceptual => "Perceptual",
+            Self::RelativeColorimetric => "RelativeColorimetric",
+            Self::Saturation => "Saturation",
+            Self::AbsoluteColorimetric => "AbsoluteColorimetric",
+        }
+    }
+}
+
+/// `profile`, if a PDF can name it as the space of pixels with `channels`
+/// colours: a well-formed header, a class of device images come from or go
+/// to, and as many colours.
+fn usable(profile: &[u8], channels: usize) -> bool {
+    let word = |at: usize| profile.get(at..at + 4);
+    let space: &[u8] = match channels {
+        1 => b"GRAY",
+        3 => b"RGB ",
+        4 => b"CMYK",
+        _ => return false,
+    };
+    word(36) == Some(b"acsp")
+        && word(16) == Some(space)
+        && matches!(word(12), Some(b"scnr" | b"mntr" | b"prtr" | b"spac"))
+        && word(0)
+            .and_then(|b| b.try_into().ok())
+            .map(u32::from_be_bytes)
+            == u32::try_from(profile.len()).ok()
 }
 
 /// An image's pixels, ready to embed.
@@ -53,14 +108,35 @@ pub(crate) enum ImageData {
 #[derive(Debug)]
 pub(crate) struct ImageEntry {
     pub data: ImageData,
+    /// The ICC profile its colours are in, if not the device's.
+    icc: Option<Arc<[u8]>>,
+    pub intent: Option<RenderingIntent>,
     /// Drawn nearest (`/Interpolate false`), and drawn smooth.
     pub used: [bool; 2],
 }
 
 impl ImageEntry {
-    pub fn new(data: ImageData) -> Self {
+    /// `profile` is left out if it cannot be the pixels': one that is
+    /// damaged, or of another colour model.
+    pub fn new(data: ImageData, profile: Option<Vec<u8>>) -> Self {
+        let channels = match &data {
+            ImageData::Jpeg { space, .. } => match space {
+                JpegSpace::Gray => 1,
+                JpegSpace::Rgb => 3,
+                JpegSpace::Cmyk { .. } => 4,
+            },
+            ImageData::Samples { gray, .. } => {
+                if *gray {
+                    1
+                } else {
+                    3
+                }
+            }
+        };
         Self {
             data,
+            icc: profile.filter(|p| usable(p, channels)).map(Arc::from),
+            intent: None,
             used: [false; 2],
         }
     }
@@ -78,6 +154,34 @@ impl ImageEntry {
         let data = match &self.data {
             ImageData::Jpeg { bytes, .. } if colours => {
                 decoded = decode(Image::from_stream(std::io::Cursor::new(bytes.clone()))?)?;
+                &decoded
+            }
+            ImageData::Samples {
+                width,
+                height,
+                gray,
+                color,
+                alpha,
+            } if colours && self.icc.is_some() => {
+                let pixel = if *gray {
+                    PixelFormat::Gray8
+                } else {
+                    PixelFormat::Rgb8
+                };
+                let image =
+                    Image::from_raw(ImageDescriptor::new(*width, *height, pixel)?, color.clone())?
+                        .with_icc_profile(self.icc.as_deref().map(<[u8]>::to_vec))
+                        .to_srgb();
+                let ImageData::Samples { gray, color, .. } = decode(image)? else {
+                    return Err(Error::Unsupported("an image that does not decode"));
+                };
+                decoded = ImageData::Samples {
+                    width: *width,
+                    height: *height,
+                    gray,
+                    color,
+                    alpha: alpha.clone(),
+                };
                 &decoded
             }
             data => data,
@@ -109,15 +213,21 @@ impl ImageEntry {
         Ok(out)
     }
 
-    /// Whether its samples are CMYK.
+    /// The major version of the ICC profile it is written in.
+    pub fn profile_version(&self) -> Option<u8> {
+        self.icc.as_ref()?.get(8).copied()
+    }
+
+    /// Whether its samples are CMYK, of no particular device.
     pub fn is_cmyk(&self) -> bool {
-        matches!(
-            self.data,
-            ImageData::Jpeg {
-                space: JpegSpace::Cmyk { .. },
-                ..
-            }
-        )
+        self.icc.is_none()
+            && matches!(
+                self.data,
+                ImageData::Jpeg {
+                    space: JpegSpace::Cmyk { .. },
+                    ..
+                }
+            )
     }
 
     pub fn size(&self) -> (u32, u32) {
@@ -196,9 +306,17 @@ pub(crate) fn decode(image: Image) -> Result<ImageData> {
     })
 }
 
+/// The entry for `image`, decoded, in the profile it carries.
+pub(crate) fn from_image(image: Image) -> Result<ImageEntry> {
+    let profile = image.icc_profile().map(<[u8]>::to_vec);
+    Ok(ImageEntry::new(decode(image)?, profile))
+}
+
 /// Reads an encoded image: a JPEG `otf-pixels` reads as 8-bit grey or RGB is
-/// kept as it is; anything else is decoded.
-pub(crate) fn read_encoded(bytes: Vec<u8>) -> Result<ImageData> {
+/// kept as it is; anything else is decoded. Neither is converted from the
+/// profile it carries.
+pub(crate) fn read_encoded(bytes: Vec<u8>) -> Result<ImageEntry> {
+    let stored = OpenOptions::default().with_to_srgb(false);
     if bytes.starts_with(&[0xff, 0xd8]) {
         // A JPEG: embedded as it is when its header reads, else refused
         // with the reason `otf-pixels` gives.
@@ -214,14 +332,58 @@ pub(crate) fn read_encoded(bytes: Vec<u8>) -> Result<ImageData> {
         if header.bits_per_sample != 8 || header.width == 0 || header.height == 0 {
             return Err(Error::Unsupported("a JPEG that is not 8-bit or is empty"));
         }
-        return Ok(ImageData::Jpeg {
+        // The header read, so this does too; it decodes no pixels.
+        let profile = Image::from_stream_with(std::io::Cursor::new(bytes.clone()), stored)
+            .ok()
+            .and_then(|image| image.icc_profile().map(<[u8]>::to_vec));
+        let data = ImageData::Jpeg {
             width: header.width,
             height: header.height,
             space,
             bytes,
-        });
+        };
+        return Ok(ImageEntry::new(data, profile));
     }
-    decode(Image::from_stream(std::io::Cursor::new(bytes))?)
+    from_image(Image::from_stream_with(
+        std::io::Cursor::new(bytes),
+        stored,
+    )?)
+}
+
+/// The ICC profiles a document holds, each once.
+pub(crate) type Profiles = BTreeMap<Arc<[u8]>, ObjId>;
+
+/// The `ICCBased` space of `profile`, whose device space is `device`.
+fn icc_based(
+    store: &mut Store,
+    profiles: &mut Profiles,
+    profile: &Arc<[u8]>,
+    device: &str,
+) -> Result<Object> {
+    let id = match profiles.get(profile) {
+        Some(id) => *id,
+        None => {
+            let mut dict = Dict::new();
+            let n = match device {
+                "DeviceGray" => 1i64,
+                "DeviceCMYK" => 4,
+                _ => 3,
+            };
+            dict.insert("N", n);
+            dict.insert("Alternate", Name::from(device));
+            dict.insert("Filter", Name::from("FlateDecode"));
+            let id = store.add(Object::Stream(Stream {
+                dict,
+                raw: flate_encode(profile)?.into(),
+            }))?;
+            profiles.insert(Arc::clone(profile), id);
+            id
+        }
+    };
+    Ok(Object::Array(vec![
+        Object::Name(Name::from("ICCBased")),
+        Object::Ref(id),
+    ]))
 }
 
 /// Writes the XObjects `entry` was drawn as and returns them by name.
@@ -230,8 +392,12 @@ pub(crate) fn embed(
     handle: ImageRef,
     entry: &ImageEntry,
     interpolate: bool,
+    profiles: &mut Profiles,
 ) -> Result<Vec<(String, ObjId)>> {
     let mut out = Vec::new();
+    if entry.used == [false; 2] {
+        return Ok(out);
+    }
     // The samples (and mask) are shared by both sampling variants.
     let (mut base, raw, mask) = match &entry.data {
         ImageData::Jpeg {
@@ -291,6 +457,16 @@ pub(crate) fn embed(
     if let Some(mask) = mask {
         base.insert("SMask", mask);
     }
+    if let Some(profile) = &entry.icc
+        && let Some(Object::Name(device)) = base.get(b"ColorSpace")
+    {
+        let device = String::from_utf8_lossy(device.as_bytes()).into_owned();
+        let space = icc_based(store, profiles, profile, &device)?;
+        base.insert("ColorSpace", space);
+    }
+    if let Some(intent) = entry.intent {
+        base.insert("Intent", Name::from(intent.name()));
+    }
     for (smooth, used) in [(false, entry.used[0]), (true, entry.used[1])] {
         if !used {
             continue;
@@ -322,7 +498,6 @@ fn header(width: u32, height: u32, space: &str) -> Dict {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use otf_pixels::ImageDescriptor;
 
     fn raw(width: u32, height: u32, pixel: PixelFormat, bytes: Vec<u8>) -> Image {
         let descriptor = ImageDescriptor::new(width, height, pixel).unwrap();
@@ -353,8 +528,7 @@ mod tests {
     #[test]
     fn premultiplied_pixels_are_the_ones_pixels_reads() {
         let straight: Vec<u8> = (0..=255u8).flat_map(|a| [200, 60, a, a]).collect();
-        let entry =
-            ImageEntry::new(decode(raw(256, 1, PixelFormat::Rgba8, straight.clone())).unwrap());
+        let entry = from_image(raw(256, 1, PixelFormat::Rgba8, straight.clone())).unwrap();
         let ours = entry.premultiplied(true).unwrap();
         let order = otf_pixels::ChannelOrder::Rgba;
         let back = Image::from_srgb_premultiplied(256, 1, 1024, order, &ours)
@@ -397,14 +571,31 @@ mod tests {
     }
 
     #[test]
+    fn a_profile_must_fit_the_pixels() {
+        let profile = crate::icc::srgb(false);
+        assert!(usable(&profile, 3));
+        // Of other colour models, cut short, and not a profile.
+        assert!(!usable(&profile, 1) && !usable(&profile, 4) && !usable(&profile, 2));
+        assert!(!usable(&profile[..200], 3));
+        assert!(!usable(b"not a profile", 3) && !usable(&[], 3));
+        // A device link is a class no image is in.
+        let mut link = profile;
+        link[12..16].copy_from_slice(b"link");
+        assert!(!usable(&link, 3));
+    }
+
+    #[test]
     fn names_tell_sampling_apart() {
-        let mut entry = ImageEntry::new(ImageData::Samples {
-            width: 1,
-            height: 1,
-            gray: true,
-            color: vec![0],
-            alpha: None,
-        });
+        let mut entry = ImageEntry::new(
+            ImageData::Samples {
+                width: 1,
+                height: 1,
+                gray: true,
+                color: vec![0],
+                alpha: None,
+            },
+            None,
+        );
         assert_eq!(
             entry.draw(ImageRef(3), Sampling::Nearest),
             Name::from("Im3")

@@ -74,6 +74,7 @@ pub use crate::boxes::PageBoxes;
 use crate::content::Content;
 use crate::fonts::Fonts;
 use crate::images::ImageEntry;
+pub use crate::images::RenderingIntent;
 pub use crate::links::{Bookmark, Target};
 use crate::links::{Destination, Link, PageSpace, Places};
 use crate::resources::{Group, MaskSource, Resources};
@@ -402,19 +403,41 @@ impl PdfWriter {
     ///
     /// Rows are taken as `image` gives them: apply an orientation first
     /// ([`otf_pixels::Image::orient`]) if the scene expects it applied.
+    ///
+    /// Pixels in an ICC profile ([`otf_pixels::Image::icc_profile`]) are
+    /// written in it, not converted. `otf-pixels` converts to sRGB when it
+    /// opens a file, unless told not to (`OpenOptions::to_srgb`). A profile
+    /// that is damaged or of another colour model than the pixels is left
+    /// out.
     pub fn add_image(&mut self, handle: ImageRef, image: otf_pixels::Image) -> Result<()> {
-        let data = images::decode(image)?;
-        self.images.insert(handle, ImageEntry::new(data));
+        self.images.insert(handle, images::from_image(image)?);
         Ok(())
     }
 
     /// As [`add_image`](Self::add_image), from an encoded file. A JPEG that
     /// `otf-pixels` reads as 8-bit grey or RGB is embedded as it is, without
     /// decoding and re-encoding it; any other image is decoded, with the
-    /// codecs the build of `otf-pixels` includes.
+    /// codecs the build of `otf-pixels` includes. Either keeps the ICC
+    /// profile in the file.
     pub fn add_encoded_image(&mut self, handle: ImageRef, bytes: Vec<u8>) -> Result<()> {
-        let data = images::read_encoded(bytes)?;
-        self.images.insert(handle, ImageEntry::new(data));
+        self.images.insert(handle, images::read_encoded(bytes)?);
+        Ok(())
+    }
+
+    /// How readers fit the colours of the image added under `handle` into
+    /// what they show it on, or `None` to leave it to them. It matters for an
+    /// image in an ICC profile. Adding another image under the handle
+    /// forgets it. [`Error::MissingImage`] if there is none.
+    pub fn set_image_intent(
+        &mut self,
+        handle: ImageRef,
+        intent: Option<RenderingIntent>,
+    ) -> Result<()> {
+        let entry = self
+            .images
+            .get_mut(&handle)
+            .ok_or(Error::MissingImage(handle))?;
+        entry.intent = intent;
         Ok(())
     }
 
@@ -682,6 +705,8 @@ impl PdfWriter {
             notdef: ua || pdfa(|p| p.part() > 1),
             private_use: pdfa(|p| p.needs_tags() && p.part() > 1),
             cmyk: self.pdfa.is_some(),
+            // Part 1 is PDF 1.4, which has ICC version 2; the others have 4.
+            newest_icc: self.pdfa.map(|p| if p.part() == 1 { 2 } else { 4 }),
             transparency: self.first_part(),
         }
     }
@@ -706,6 +731,8 @@ impl PdfWriter {
         for (element, note) in &self.notes {
             let clause = match note {
                 Note::Cmyk => color,
+                Note::NewerIcc if part1 => "6.2.3.2",
+                Note::NewerIcc => "6.2.4.2",
                 Note::NoText(_) if profile.needs_unicode() => unicode,
                 Note::Notdef if !part1 => "6.2.11.8",
                 Note::PrivateUse if !part1 => "6.2.11.7.3",
@@ -1009,8 +1036,9 @@ impl PdfWriter {
                 raw: write_content(&content.ops)?.into(),
             }))?);
         }
+        let mut profiles = images::Profiles::new();
         for (handle, entry) in &self.images {
-            for (name, id) in images::embed(store, *handle, entry, interpolate)? {
+            for (name, id) in images::embed(store, *handle, entry, interpolate, &mut profiles)? {
                 xobjects.insert(name.as_str(), id);
             }
         }

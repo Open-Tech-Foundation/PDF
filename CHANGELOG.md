@@ -8,7 +8,18 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Added
+- **otf-pdf-write:** images that carry an ICC profile are written in it, as
+  `ICCBased`, each profile once (D61), and `PdfWriter::set_image_intent` sets
+  an image's rendering intent (`RenderingIntent`, `/Intent`). A CMYK JPEG
+  with a profile is allowed in PDF/A, where one without is not. A profile
+  newer than the PDF/A part allows is a violation that names the element.
+  Checked in poppler, and with veraPDF for PDF/A-1b, -2b and -3b.
+
 ### Changed
+- **otf-pdf-write:** `add_encoded_image` no longer converts an image to sRGB
+  from its profile, or ignores a JPEG's: it writes the pixels as they are, in
+  that profile.
 - **Breaking, otf-pdf-write:** moved to 2D-Engine 0.7, Fonts 0.11 and
   Pixels 0.10, whose types are in the API; and **otf-pdf-syntax** to
   Compress 0.4. Nothing in how PDF uses the engine or fonts changed: only

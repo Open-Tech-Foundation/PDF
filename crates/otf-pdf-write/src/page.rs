@@ -1218,6 +1218,12 @@ impl<'w> PageWriter<'w> {
         if entry.is_cmyk() {
             self.marks.note(Note::Cmyk);
         }
+        if entry
+            .profile_version()
+            .is_some_and(|v| self.marks.too_new(v))
+        {
+            self.marks.note(Note::NewerIcc);
+        }
         let name = entry.draw(image, sampling);
         content.nums(b"cm", &[w, 0.0, 0.0, -h, 0.0, h]);
         content.op(b"Do", vec![Object::Name(name)]);

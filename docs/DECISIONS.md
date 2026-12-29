@@ -398,3 +398,11 @@ As in Fonts, 2D-Engine and Pixels.
 - **`tsr deny`** and a CI job run `cargo deny check`: advisories, yanked crates, licences and sources. The licences are the ecosystem's four. BSD-3-Clause is excepted for `brotli` and `alloc-no-stdlib` by name: they are the encoder our tests make streams with, and no published crate of ours has them.
 - **One copy** of `read-fonts`, `skrifa`, `otf-fonts-core`, `otf-pixels-core` and `otf-2d-engine-scene` is required, as their types meet in one program. `otf-compress` is not on the list yet: `otf-pixels-codec-png` 0.10 is still on 0.3, which our tests have beside the 0.4 we publish with.
 - **Reach.** A fuzz target that refuses its inputs early finds nothing and still passes, as the writer's did until 0.6. Each target now says at its top what counts as reaching what it tests, reports how many inputs did, and `tsr fuzz` fails one under 20%. The readers get there with files damaged in up to four bytes, and pages made around the input; the writer with long seeded inputs.
+
+## D61: Images in ICC profiles
+- **As they are.** An image that carries an ICC profile is written in it (`ICCBased`), its pixels unconverted, a JPEG byte for byte. Converting to sRGB would clip what sRGB lacks, and a JPEG would have to be decoded and encoded again. A caller who wants sRGB opens the image with `otf-pixels`, which converts by default, and uses `add_image`.
+- **sRGB profiles too.** They are written like any other: which profiles are sRGB in all but name is `otf-pixels`' judgement, not ours, and one is embedded once however many images use it.
+- **A profile that cannot be the pixels'** (damaged, a device link, another colour model) is left out, as browsers and `otf-pixels` do, and the image is in the device's space.
+- **PDF/A.** Part 1 allows ICC version 2 only, the others up to 4. A newer one is a violation naming the element, not a conversion.
+- **Intent.** Set for each image (`/Intent`). Everything else a scene draws is in device or spot colours, for which an intent says nothing, so there is no `ri` operator.
+- Drop shadows and masks, which 2D-Engine renders, take the pixels converted to sRGB.
