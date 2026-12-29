@@ -27,6 +27,10 @@ versioning: [SemVer](https://semver.org/).
 ### Internal
 - Decided (D59): `otf-pdf-render` will turn a page into a 2D-Engine scene, not
   into pixels, and the JBIG2, JPX and CCITT decoders go into `otf-pixels`.
+- **otf-pdf-write:** a test holds the pixels given to 2D-Engine to what
+  `Image::from_srgb_premultiplied` (Pixels 0.10) reads back. There was no copy
+  of that conversion here to replace: nothing turns premultiplied pixels into
+  straight ones.
 
 ## [0.6.0] - 2026-12-23
 

@@ -348,6 +348,31 @@ mod tests {
         assert_eq!(alpha, Some(vec![255, 128]));
     }
 
+    /// What the engine is given is what `otf-pixels` takes back from it: the
+    /// two multiply alike, encoded sRGB by alpha.
+    #[test]
+    fn premultiplied_pixels_are_the_ones_pixels_reads() {
+        let straight: Vec<u8> = (0..=255u8).flat_map(|a| [200, 60, a, a]).collect();
+        let entry =
+            ImageEntry::new(decode(raw(256, 1, PixelFormat::Rgba8, straight.clone())).unwrap());
+        let ours = entry.premultiplied(true).unwrap();
+        let order = otf_pixels::ChannelOrder::Rgba;
+        let back = Image::from_srgb_premultiplied(256, 1, 1024, order, &ours)
+            .unwrap()
+            .output(Format::Raw, EncodeOptions::default())
+            .bytes()
+            .unwrap();
+        for (was, is) in straight.chunks(4).zip(back.chunks(4)) {
+            let a = was[3];
+            assert_eq!(is[3], a);
+            // As near as the multiplied byte can hold it.
+            let near = 128u8.checked_div(a).map_or(255, |n| n.saturating_add(1));
+            for c in 0..3 {
+                assert!(a == 0 || was[c].abs_diff(is[c]) <= near, "{was:?} {is:?}");
+            }
+        }
+    }
+
     #[test]
     fn opaque_alpha_needs_no_mask() {
         let image = raw(1, 1, PixelFormat::GrayA8, vec![9, 255]);
