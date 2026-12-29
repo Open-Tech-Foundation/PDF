@@ -8,6 +8,10 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Internal
+- Decided (D59): `otf-pdf-render` will turn a page into a 2D-Engine scene, not
+  into pixels, and the JBIG2, JPX and CCITT decoders go into `otf-pixels`.
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

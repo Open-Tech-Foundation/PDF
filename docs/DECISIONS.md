@@ -27,7 +27,7 @@ PDF 1.7 is the default; it is the base for PDF/A-2/3 (e-invoicing) and PDF/UA-1,
 A lazily parsed, immutable base plus a copy-on-write overlay, with incremental and full save. Chosen over a reader/writer split (the hayro and krilla model) because editing, incremental save and signing need a single editable model, and laziness keeps large files cheap.
 
 ## D7: Interpreter → Device abstraction
-One content interpreter feeds text extraction, conformance checks, raster and SVG output through a `Device` trait.
+One content interpreter feeds text extraction, conformance checks and rendering through a `Device` trait. Rendering is one device, which builds a scene (D59).
 
 ## D8: Signatures, full modern scope, added in phases
 - Verification covers legacy formats through PAdES B-LTA, DocMDP/FieldMDP, analysis of incremental updates, and online or offline revocation.
@@ -35,7 +35,7 @@ One content interpreter feeds text extraction, conformance checks, raster and SV
 - Signer, timestamp-authority and network access are injected traits.
 
 ## D9: Image codecs
-Raster work and common codecs come from `otf-pixels`. The PDF-specific decoders (JBIG2, JPX, CCITT) are placed in Phase 8; whether they live in `otf-pixels` or `otf-pdf-render` is still open.
+Raster work and common codecs come from `otf-pixels`. The PDF-specific decoders (JBIG2, JPX, CCITT) are needed in Phase 8 and go into `otf-pixels` too (D59).
 
 ## D10: Runs on the CPU offload tier (superseded by D22)
 Heavy `runtime:pdf` operations never run on the isolate thread, unlike WebCrypto in es-runtime.
@@ -382,3 +382,13 @@ D55 left part 1 out. It is the one part that forbids transparency, which D56 add
 - **Refused as well:** at level A the roles PDF 1.4 does not have (`THead`, `TBody`, `TFoot`, ruby and warichu), which veraPDF fails too; attachments, layers, OpenType font files (a name-keyed CFF font), JPEG 2000.
 - **The audit** has part 1's clause for each shared rule, and rules of its own. On veraPDF's files for 1a and 1b it reports three conforming ones, for objects that nothing uses, now in `corpus/baseline/pdfa.txt`.
 - Checked with veraPDF: the report sample without transparency at 1b and 1a. A page of every D56 and D57 feature passes 2b, 2u, 2a, 3b, 3u, 3a and PDF/UA-1.
+
+## D59: Rendering a page gives a 2D-Engine scene
+Phase 8 was planned as a raster device drawing into `otf-pixels` buffers, beside an SVG device. It is one device instead: `otf-pdf-render` turns a page into a 2D-Engine scene.
+- **One result, many uses.** A scene can be shown by the browser, rendered to an image by the engine's backends, and written as SVG by `otf-2d-engine-svg`. It can also be written back as PDF by `otf-pdf-write`.
+- **PDF keeps no rasterizer.** Coverage, blending, groups, masks and filters are the engine's, where they are tested and made fast once. The writer already describes pages by scenes (D35), so reading and writing meet in the same model.
+- **Image codecs go into `otf-pixels`:** JBIG2 (generic, symbol and halftone regions), JPX (JPEG 2000) and CCITT G3/G4. They are image formats with uses beyond PDF, and Pixels has the fuzzing and limits for decoders. This closes the question D9 left open.
+- **Needed from 2D-Engine,** as a scene cannot say them yet:
+  - mesh shadings: free-form and lattice-form Gouraud triangles, Coons and tensor-product patches (PDF types 4 to 7). Function-based shadings (type 1) are not in this list; how to draw them is decided in Phase 8;
+  - colour through ICC profiles, CMYK as the output intent or a profile defines it, and Lab.
+- Until the engine has these, a page that uses them is reported by a diagnostic rather than drawn wrong without a word.
