@@ -31,6 +31,10 @@ versioning: [SemVer](https://semver.org/).
   `Image::from_srgb_premultiplied` (Pixels 0.10) reads back. There was no copy
   of that conversion here to replace: nothing turns premultiplied pixels into
   straight ones.
+- `cargo deny` is a gate (`tsr deny`) and a CI job (D60).
+- Every fuzz target reports how many inputs reach what it tests, and
+  `tsr fuzz` fails one under 20% (D60). The targets that read PDFs damage
+  valid files and build pages around their input to get there.
 
 ## [0.6.0] - 2026-12-23
 

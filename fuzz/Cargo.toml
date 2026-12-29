@@ -23,6 +23,12 @@ otf-pdf-write = { path = "../crates/otf-pdf-write" }
 otf-fonts-core = "0.11.0"
 otf-fonts-bundled = "0.11.0"
 
+[lib]
+path = "src/lib.rs"
+test = false
+doc = false
+bench = false
+
 [[bin]]
 name = "header"
 path = "fuzz_targets/header.rs"

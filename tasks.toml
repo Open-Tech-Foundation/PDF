@@ -91,13 +91,19 @@ env = { OTF_PDF_REQUIRE_TOOLS = "1" }
 [tasks.verapdf]
 run = "cargo test -p otf-pdf-write --test ua --test pdfa && ./scripts/check-verapdf.sh"
 
-# A short run per target: a regression gate, not a discovery campaign. Needs
-# cargo-fuzz and nightly.
+# The supply chain: advisories, licences, sources and duplicates (deny.toml,
+# D60). Needs cargo-deny.
+[tasks.deny]
+run = "cargo deny check"
+
+# A short run per target: a regression gate, not a discovery campaign. Any
+# crash fails it, and so does a target that fewer than 20% of its inputs
+# reach (D60). Needs cargo-fuzz and nightly.
 [tasks.fuzz]
 run = "./scripts/fuzz.sh"
 
 # What a pull request must pass, needing nothing beyond a Rust toolchain,
-# Python and git. `msrv`, `fuzz`, `interop`, `accept`, `verapdf` and the external corpus need extra tools or
+# Python and git. `msrv`, `deny`, `fuzz`, `interop`, `accept`, `verapdf` and the external corpus need extra tools or
 # downloads and run as their own CI jobs.
 [tasks.ci]
 deps = ["fmt", "clippy", "corpus:malformed", "readme:assets", "test", "test:doc", "doc"]

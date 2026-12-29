@@ -1,10 +1,13 @@
 //! Open arbitrary bytes as a document and read everything Phase 1 offers:
 //! xref, every object, pages, metadata, outlines, attachments. The property
 //! is that nothing panics and limits bound the work.
+//!
+//! An input reaches the target if it opens and has a page.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use otf_pdf_doc::Document;
+use otf_pdf_fuzz::{pdf, record};
 use otf_pdf_syntax::{Limits, ObjId, OpenOptions};
 
 fuzz_target!(|data: &[u8]| {
@@ -17,13 +20,15 @@ fuzz_target!(|data: &[u8]| {
         },
         ..OpenOptions::default()
     };
-    let Ok(doc) = Document::open(data.to_vec(), options) else {
-        return;
+    let Ok(doc) = Document::open(pdf(data), options) else {
+        return record(false);
     };
-    let _ = doc.pages();
+    record(doc.pages().is_ok_and(|p| !p.is_empty()));
     let _ = doc.info();
     let _ = doc.xmp_metadata();
     let _ = doc.outlines();
+    let _ = doc.structure();
+    let _ = doc.pdfa_violations(otf_pdf_doc::PdfA::A1a);
     if let Ok(attachments) = doc.attachments() {
         for a in &attachments {
             let _ = doc.attachment_data(a);

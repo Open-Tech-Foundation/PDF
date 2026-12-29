@@ -4,10 +4,13 @@
 //! with source text, encoded images, links and page boxes, with extreme numbers mixed in. The
 //! property is that nothing panics, and that any document `finish` returns
 //! saves and reopens with every page it was given.
+//!
+//! An input reaches the target if its document is finished with a page.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
 use otf_pdf_doc::{Document, SaveOptions};
+use otf_pdf_fuzz::record;
 use otf_pdf_syntax::OpenOptions;
 use otf_pdf_write::color::{BlendMode, BlendSpace, Color};
 use otf_pdf_write::geom::{Affine, Path, Point, Rect, RectRadii, Size, Vec2};
@@ -476,7 +479,9 @@ fuzz_target!(|data: &[u8]| {
         w.set_tag_attributes(name(&mut b), attributes);
     }
 
-    if let Ok(doc) = w.finish() {
+    let finished = w.finish();
+    record(finished.is_ok() && pages > 0);
+    if let Ok(doc) = finished {
         let saved = doc
             .save(&pdfa.map_or_else(SaveOptions::default, SaveOptions::for_pdfa))
             .expect("a finished document saves");

@@ -392,3 +392,9 @@ Phase 8 was planned as a raster device drawing into `otf-pixels` buffers, beside
   - mesh shadings: free-form and lattice-form Gouraud triangles, Coons and tensor-product patches (PDF types 4 to 7). Function-based shadings (type 1) are not in this list; how to draw them is decided in Phase 8;
   - colour through ICC profiles, CMYK as the output intent or a profile defines it, and Lab.
 - Until the engine has these, a page that uses them is reported by a diagnostic rather than drawn wrong without a word.
+
+## D60: Supply-chain and fuzz-reach gates
+As in Fonts, 2D-Engine and Pixels.
+- **`tsr deny`** and a CI job run `cargo deny check`: advisories, yanked crates, licences and sources. The licences are the ecosystem's four. BSD-3-Clause is excepted for `brotli` and `alloc-no-stdlib` by name: they are the encoder our tests make streams with, and no published crate of ours has them.
+- **One copy** of `read-fonts`, `skrifa`, `otf-fonts-core`, `otf-pixels-core` and `otf-2d-engine-scene` is required, as their types meet in one program. `otf-compress` is not on the list yet: `otf-pixels-codec-png` 0.10 is still on 0.3, which our tests have beside the 0.4 we publish with.
+- **Reach.** A fuzz target that refuses its inputs early finds nothing and still passes, as the writer's did until 0.6. Each target now says at its top what counts as reaching what it tests, reports how many inputs did, and `tsr fuzz` fails one under 20%. The readers get there with files damaged in up to four bytes, and pages made around the input; the writer with long seeded inputs.
