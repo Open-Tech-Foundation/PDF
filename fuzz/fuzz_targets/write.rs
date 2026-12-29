@@ -21,8 +21,9 @@ use otf_pdf_write::scene::{
     SceneBuilder, SceneUnit, SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
 use otf_pdf_write::{
-    Bookmark, Info, LabelStyle, PageBoxes, PageLabels, PageLayout, PageMode, PdfA, PdfWriter,
-    RenderingIntent, TableScope, TagAttributes, Target, UaProfile, ViewerPreferences,
+    Annotation, AnnotationKind, Bookmark, Info, LabelStyle, NoteIcon, PageBoxes, PageLabels,
+    PageLayout, PageMode, PdfA, PdfWriter, RenderingIntent, TableScope, TagAttributes, Target,
+    UaProfile, ViewerPreferences,
 };
 
 /// Reads the input front to back; past its end, zeros.
@@ -354,6 +355,36 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
     }
 }
 
+/// Annotations of every kind on page `page`, drawn by `scene` where they take
+/// one.
+fn annotate(w: &mut PdfWriter, b: &mut Bytes<'_>, page: usize, scene: &Scene) {
+    for _ in 0..1 + b.u8() % 3 {
+        let area = Rect::new(b.f64(), b.f64(), b.f64(), b.f64());
+        let kind = match b.u8() % 7 {
+            0 => AnnotationKind::Text {
+                at: area.origin(),
+                icon: NoteIcon::Comment,
+                open: true,
+            },
+            1 => AnnotationKind::Highlight(vec![area]),
+            2 => AnnotationKind::Underline(vec![area, Rect::new(0.0, 0.0, b.f64(), 9.0)]),
+            3 => AnnotationKind::StrikeOut(vec![area]),
+            4 => AnnotationKind::FreeText {
+                area,
+                scene,
+                font_size: b.f64(),
+            },
+            5 => AnnotationKind::Stamp { area, scene },
+            _ => AnnotationKind::Ink {
+                strokes: vec![vec![area.origin(), Point::new(area.x1, area.y1)]],
+                width: b.f64(),
+            },
+        };
+        let color = Color::from_srgb8(b.u8(), b.u8(), b.u8(), b.u8());
+        let _ = w.add_annotation(page, &Annotation::new(kind, name(b)).with_color(color));
+    }
+}
+
 fuzz_target!(|data: &[u8]| {
     let mut b = Bytes(data);
     let mut w = PdfWriter::new();
@@ -458,6 +489,9 @@ fuzz_target!(|data: &[u8]| {
         }
         if w.add_scene(&scene, size).is_ok() {
             pages += 1;
+            if b.u8() % 4 == 1 {
+                annotate(&mut w, &mut b, pages - 1, &scene);
+            }
         }
         if b.done() {
             break;

@@ -406,3 +406,13 @@ As in Fonts, 2D-Engine and Pixels.
 - **PDF/A.** Part 1 allows ICC version 2 only, the others up to 4. A newer one is a violation naming the element, not a conversion.
 - **Intent.** Set for each image (`/Intent`). Everything else a scene draws is in device or spot colours, for which an intent says nothing, so there is no `ri` operator.
 - Drop shadows and masks, which 2D-Engine renders, take the pixels converted to sRGB.
+
+## D62: Annotations are drawn by scenes
+- **An appearance is a scene**, written by the same code as a page's. Those of notes, marked text and ink are built here. Free text and stamps take the caller's scene: this crate lays out no text (D35), and otf-fonts already does.
+- **At its own size.** A caller's scene is drawn from the top-left corner of its area in its own unit, not stretched to it, and cut off outside.
+- **Highlights multiply** with the page, so the text under them stays readable. PDF/A-1 has no transparency and refuses them by name; an opaque highlight would hide the text.
+- **Quadrilaterals** are written top left, top right, bottom left, bottom right, as Acrobat does and readers expect, not counterclockwise as ISO 32000-1 has it.
+- **They print**, which PDF/A asks for, and notes neither zoom nor turn.
+- **Tagged**, each is an `Annot` element after everything else (`Span` in PDF/A-1a, as PDF 1.4 has no `Annot`). PDF/UA-1 refuses one without contents.
+- No dates are written: the same input gives the same bytes.
+- Editing the annotations of an existing file is Phase 4's.

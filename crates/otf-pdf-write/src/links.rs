@@ -114,6 +114,12 @@ impl PageSpace {
         (p.x * self.scale, (self.height - p.y) * self.scale)
     }
 
+    /// A rectangle in points from the page's top-left corner as a PDF one.
+    pub fn points_rect(self, r: Rect) -> [f64; 4] {
+        let height = self.height * self.scale;
+        [r.x0, height - r.y1, r.x1, height - r.y0]
+    }
+
     /// A scene rectangle as a PDF rectangle, normalised.
     pub fn rect(self, r: Rect) -> [f64; 4] {
         let (x0, y0) = self.point(Point::new(r.x0, r.y0));

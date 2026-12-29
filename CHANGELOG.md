@@ -15,6 +15,12 @@ versioning: [SemVer](https://semver.org/).
   with a profile is allowed in PDF/A, where one without is not. A profile
   newer than the PDF/A part allows is a violation that names the element.
   Checked in poppler, and with veraPDF for PDF/A-1b, -2b and -3b.
+- **otf-pdf-write:** annotations (`PdfWriter::add_annotation`, D62): notes,
+  highlights, underlines, strikeouts, free text, stamps and ink, each with an
+  appearance stream, so readers show them without `/NeedAppearances`. Free
+  text and stamps look as the scenes given for them do. In tagged documents
+  they are `Annot` elements, and PDF/UA wants their contents; PDF/A-1 refuses
+  a highlight, which blends. Checked in poppler and pdf.js, and with veraPDF.
 
 ### Changed
 - **otf-pdf-write:** `add_encoded_image` no longer converts an image to sRGB

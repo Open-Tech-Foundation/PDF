@@ -266,6 +266,8 @@ pub(crate) enum Note {
     Cmyk,
     /// An image in an ICC profile of a version the profile's PDF lacks.
     NewerIcc,
+    /// An annotation without contents.
+    Undescribed,
     /// Transparency, and what brings it.
     Transparency(&'static str),
 }
@@ -284,6 +286,7 @@ impl Note {
                 "has an image in an ICC profile of a later version than \
                  the PDF/A part allows; convert it to sRGB"
             }
+            Note::Undescribed => "has no contents to say what it is",
             Note::Transparency(feature) => feature,
         }
     }
@@ -332,6 +335,8 @@ impl Marks {
             Note::PrivateUse => self.wants.private_use,
             Note::Cmyk => self.wants.cmyk,
             Note::NewerIcc => self.wants.newest_icc.is_some(),
+            // The writer's own to note.
+            Note::Undescribed => false,
             Note::Transparency(_) => self.wants.transparency,
         };
         if !wanted {
@@ -511,6 +516,8 @@ pub(crate) enum Kid {
     Text(String),
     /// A link annotation: an index into the writer's links.
     Link(usize),
+    /// Another annotation: an index into the writer's.
+    Annotation(usize),
 }
 
 /// An element of the document.
@@ -581,7 +588,7 @@ impl Tags {
         self.elements.iter().any(|e| {
             e.kids
                 .iter()
-                .any(|k| matches!(k, Kid::Content { .. } | Kid::Link(_)))
+                .any(|k| matches!(k, Kid::Content { .. } | Kid::Link(_) | Kid::Annotation(_)))
         })
     }
 
@@ -760,6 +767,16 @@ impl Tags {
         Ok(())
     }
 
+    /// Puts annotation `annotation` in an element of its own at the end of
+    /// the document: an `Annot`, or a `Span` where PDF 1.4 has none.
+    pub fn add_annotation(&mut self, annotation: usize, page: usize, pdf14: bool) {
+        let role = if pdf14 { "Span" } else { "Annot" };
+        let element = self.add(ROOT, page, role.into(), None);
+        if let Some(e) = self.elements.get_mut(element) {
+            e.kids.push(Kid::Annotation(annotation));
+        }
+    }
+
     /// Gives elements the attributes set for their IDs.
     pub fn apply_attributes(&mut self) -> Result<()> {
         for (id, attributes) in std::mem::take(&mut self.attributes) {
@@ -816,14 +833,15 @@ impl Tags {
     }
 
     /// The structure tree, with `pages`, `forms` (writer stream → form) and
-    /// `links` as objects.
+    /// `links` and `annotations` as objects, with their pages.
     pub fn tree(
         &self,
         pages: &[ObjId],
         forms: &HashMap<usize, ObjId>,
         links: &[(usize, ObjId)],
+        annotations: &[(usize, ObjId)],
     ) -> StructureElement {
-        self.build(ROOT, pages, forms, links)
+        self.build(ROOT, pages, forms, links, annotations)
     }
 
     fn build(
@@ -832,6 +850,7 @@ impl Tags {
         pages: &[ObjId],
         forms: &HashMap<usize, ObjId>,
         links: &[(usize, ObjId)],
+        annotations: &[(usize, ObjId)],
     ) -> StructureElement {
         let Some(e) = self.elements.get(element) else {
             return StructureElement::default();
@@ -842,7 +861,7 @@ impl Tags {
             .filter_map(|kid| {
                 Some(match kid {
                     Kid::Element(index) => {
-                        StructureNode::Element(self.build(*index, pages, forms, links))
+                        StructureNode::Element(self.build(*index, pages, forms, links, annotations))
                     }
                     Kid::Content { page, stream, mcid } => StructureNode::Content {
                         page: pages.get(*page).copied(),
@@ -851,6 +870,13 @@ impl Tags {
                     },
                     Kid::Link(link) => {
                         let (page, object) = *links.get(*link)?;
+                        StructureNode::Object {
+                            page: pages.get(page).copied(),
+                            object,
+                        }
+                    }
+                    Kid::Annotation(annotation) => {
+                        let (page, object) = *annotations.get(*annotation)?;
                         StructureNode::Object {
                             page: pages.get(page).copied(),
                             object,

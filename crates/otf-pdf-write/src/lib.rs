@@ -44,6 +44,7 @@
 //! write, such as image paints on strokes, is refused with
 //! [`Error::Unsupported`] rather than drawn wrong.
 
+mod annotations;
 mod boxes;
 mod cast;
 mod content;
@@ -61,6 +62,7 @@ mod ua;
 use std::collections::{BTreeMap, HashMap};
 use std::fmt;
 
+use otf_2d_engine_color::BlendSpace;
 use otf_2d_engine_geom::{Point, Rect, Size};
 use otf_2d_engine_scene::{
     FontIdentity, FontRef, ImageRef, ResolveParams, ResolvedScene, Resolver, Scene, SceneUnit,
@@ -70,6 +72,8 @@ use otf_pdf_content::write_content;
 use otf_pdf_doc::Document;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, Stream};
 
+use crate::annotations::Look;
+pub use crate::annotations::{Annotation, AnnotationKind, NoteIcon};
 pub use crate::boxes::PageBoxes;
 use crate::content::Content;
 use crate::fonts::Fonts;
@@ -138,6 +142,9 @@ pub enum Error {
     InvalidCatalog(&'static str),
     /// A link's area or point is not finite, or the area is empty.
     InvalidLink(&'static str),
+    /// An annotation cannot be shown: its area is not finite or is empty, or
+    /// there is nothing to draw.
+    InvalidAnnotation(&'static str),
     /// A page box (named) is not finite, is empty, or reaches past the page
     /// or a box it must lie in.
     InvalidPageBox(&'static str, &'static str),
@@ -212,6 +219,7 @@ impl fmt::Display for Error {
             Error::InvalidLink(why)
             | Error::InvalidDestination(why)
             | Error::InvalidCatalog(why) => f.write_str(why),
+            Error::InvalidAnnotation(why) => write!(f, "an annotation {why}"),
             Error::UnknownDestination(name) => {
                 write!(f, "there is no destination named {name:?}")
             }
@@ -314,6 +322,8 @@ struct PageRecord {
     boxes: PageBoxes,
     /// A transparency group blending in sRGB (D50).
     srgb_group: bool,
+    /// The space its scene blends in.
+    blend: BlendSpace,
     /// Whether its content is marked. A page that is not, in a tagged
     /// document, is an artifact whole.
     marked: bool,
@@ -330,6 +340,7 @@ pub struct PdfWriter {
     fonts: Fonts,
     images: BTreeMap<ImageRef, ImageEntry>,
     links: Vec<Link>,
+    annotations: Vec<annotations::Record>,
     bookmarks: Vec<Bookmark>,
     destinations: BTreeMap<String, Destination>,
     page_labels: Vec<PageLabels>,
@@ -840,7 +851,79 @@ impl PdfWriter {
             space: PageSpace { scale, height },
             boxes: PageBoxes::default(),
             srgb_group,
+            blend: resolved.blend_space(),
             marked,
+        });
+        Ok(())
+    }
+
+    /// Puts a note or markup on page `page` (0-based, already added), over
+    /// what the page draws and the annotations added before. It has an
+    /// appearance stream, so every reader shows it as it is, and it prints.
+    ///
+    /// The scene of free text or a stamp is written as a page's is, with the
+    /// writer's fonts and images, and fails as a page does; its content tags
+    /// are not kept. An area or point that is not finite, an empty area, or
+    /// nothing to draw is [`Error::InvalidAnnotation`], and nothing is added.
+    ///
+    /// In a tagged document it is an `Annot` element after everything else.
+    /// PDF/UA wants [`contents`](Annotation::contents). A highlight blends
+    /// with the page, so PDF/A-1, which has no transparency, refuses it.
+    pub fn add_annotation(&mut self, page: usize, annotation: &Annotation<'_>) -> Result<()> {
+        let record = self.pages.get(page).ok_or(Error::InvalidPage(page))?;
+        let (space, blend) = (record.space, record.blend);
+        let (dict, rect, look) = annotations::prepare(annotation, space, blend)?;
+        let own;
+        let scene = match look {
+            Look::Own(scene) => {
+                own = scene;
+                &own
+            }
+            Look::Given(scene) => scene,
+        };
+        let size = (rect.x1 - rect.x0, rect.y1 - rect.y0);
+        let mut resolver = Resolver::new();
+        // The target is only for culling, which is off.
+        let target = Rect::new(0.0, 0.0, size.0, size.1);
+        let resolved = resolver.resolve(scene, &ResolveParams::new(target).without_culling());
+        let scale = points_per_unit(resolved.physical_unit()?).ok_or(Error::UnitRequired)?;
+        self.fonts.check(resolved.scene())?;
+        shadow::Check::new(&self.shadows, &self.fonts, &self.images).scene(&resolved, scale)?;
+        // Not marked: an annotation is in the structure as an object.
+        let marks = Marks::new(false, self.wants(), page);
+        let mut writer = page::PageWriter::new(
+            &mut self.fonts,
+            &mut self.images,
+            &mut self.streams,
+            &mut self.resources,
+            self.shadows,
+            marks,
+        );
+        let (content, srgb_group) =
+            writer.write(&resolved, scale, size.0 / scale, size.1 / scale)?;
+        let element = tags::describe("an annotation", None, page);
+        let mut notes: Vec<Note> = Vec::new();
+        for (_, note) in writer.into_marks().notes {
+            if !notes.contains(&note) {
+                notes.push(note);
+            }
+        }
+        if annotation.contents.is_empty() {
+            notes.push(Note::Undescribed);
+        }
+        self.notes
+            .extend(notes.into_iter().map(|note| (element.clone(), note)));
+        if let Some(record) = self.pages.get_mut(page) {
+            // The page blends with it in the page's own space (D50).
+            record.srgb_group |= srgb_group && blend == BlendSpace::Srgb;
+        }
+        self.annotations.push(annotations::Record {
+            page,
+            dict,
+            content,
+            srgb_group,
+            size,
+            rect: space.points_rect(rect),
         });
         Ok(())
     }
@@ -853,6 +936,12 @@ impl PdfWriter {
         for (index, link) in self.links.iter().enumerate() {
             if tagged || link.tag.is_some() {
                 self.tags.add_link(index, link.page, link.tag.as_deref())?;
+            }
+        }
+        if tagged {
+            let pdf14 = self.first_part();
+            for (index, annotation) in self.annotations.iter().enumerate() {
+                self.tags.add_annotation(index, annotation.page, pdf14);
             }
         }
 
@@ -1113,6 +1202,41 @@ impl PdfWriter {
             link_objects.push((link.page, id));
             list.push(Object::Ref(id));
         }
+        let mut annotation_objects = Vec::with_capacity(self.annotations.len());
+        for a in &self.annotations {
+            let (Some(&page), Some(list), Some(content)) = (
+                ids.get(a.page),
+                annots.get_mut(a.page),
+                self.streams.get(a.content),
+            ) else {
+                return Err(Error::InvalidPage(a.page));
+            };
+            let mut form = Dict::new();
+            form.insert("Type", Name::from("XObject"));
+            form.insert("Subtype", Name::from("Form"));
+            form.insert("BBox", rect_array([0.0, 0.0, a.size.0, a.size.1]));
+            if a.srgb_group {
+                let group = Group {
+                    space: Some("DeviceRGB"),
+                    ..Group::default()
+                };
+                form.insert("Group", group.to_dict());
+            }
+            form.insert("Resources", resources_id);
+            let look = doc.store_mut().add(Object::Stream(Stream {
+                dict: form,
+                raw: write_content(&content.ops)?.into(),
+            }))?;
+            let mut looks = Dict::new();
+            looks.insert("N", look);
+            let mut dict = a.dict.clone();
+            dict.insert("Rect", rect_array(a.rect));
+            dict.insert("P", page);
+            dict.insert("AP", looks);
+            let id = doc.store_mut().add(Object::Dict(dict))?;
+            annotation_objects.push((a.page, id));
+            list.push(Object::Ref(id));
+        }
         for (id, list) in ids.iter().zip(annots) {
             if list.is_empty() {
                 continue;
@@ -1124,7 +1248,9 @@ impl PdfWriter {
             doc.store_mut().set(*id, Object::Dict(dict));
         }
         if tagged {
-            let tree = self.tags.tree(&ids, &form_of, &link_objects);
+            let tree = self
+                .tags
+                .tree(&ids, &form_of, &link_objects, &annotation_objects);
             doc.set_structure(&[tree])?;
         }
         if !self.bookmarks.is_empty() {
