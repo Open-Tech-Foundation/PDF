@@ -416,3 +416,11 @@ As in Fonts, 2D-Engine and Pixels.
 - **Tagged**, each is an `Annot` element after everything else (`Span` in PDF/A-1a, as PDF 1.4 has no `Annot`). PDF/UA-1 refuses one without contents.
 - No dates are written: the same input gives the same bytes.
 - Editing the annotations of an existing file is Phase 4's.
+
+## D63: Layers are content tags
+- **A tag of the role `OC`**, whose ID is the layer's, puts what it holds in a layer, written as marked content `/OC`. Scenes have no word for optional content, and need none: tags already nest strictly with scene layers, are never drawn, and are for vector writers. The role is PDF's own for it, and no structure type has the name.
+- **Outside the structure.** Such a tag is no element, and does not make a document tagged.
+- **Added first.** `add_layer` gives a layer its name and state, and a scene that names another is refused, so a misspelt ID is an error and not content that always shows.
+- **One configuration**, named, listing every layer, without automatic states, as PDF/A-2 and PDF/UA-1 ask. So no separate state for printing.
+- **A text clip** is drawn with the text it repeats (D56) only if no tag is between them in a document with layers: a reader that skips hidden text skips its clip too.
+- **A drop shadow** is one image for its whole group, so a layer hidden inside it keeps its shadow.

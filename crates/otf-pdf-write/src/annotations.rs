@@ -148,7 +148,7 @@ pub(crate) struct Record {
 
 /// What it looks like: a scene built here, or the caller's.
 pub(crate) enum Look<'s> {
-    Own(Scene),
+    Own(Box<Scene>),
     Given(&'s Scene),
 }
 
@@ -195,7 +195,7 @@ pub(crate) fn prepare<'s>(
             let color = color(0xffd8_42ff);
             shown = Some(color);
             let scene = build(blend, |b| note(b, *icon, color))?;
-            ("Text", rect, Look::Own(scene))
+            ("Text", rect, Look::Own(Box::new(scene)))
         }
         AnnotationKind::Highlight(areas)
         | AnnotationKind::Underline(areas)
@@ -255,7 +255,7 @@ pub(crate) fn prepare<'s>(
                 }
                 Ok(())
             })?;
-            (subtype, rect, Look::Own(scene))
+            (subtype, rect, Look::Own(Box::new(scene)))
         }
         AnnotationKind::FreeText {
             area,
@@ -344,7 +344,7 @@ pub(crate) fn prepare<'s>(
                 };
                 b.stroke(&pen, Affine::IDENTITY, &Paint::solid(color), &path.finish())
             })?;
-            ("Ink", rect, Look::Own(scene))
+            ("Ink", rect, Look::Own(Box::new(scene)))
         }
     };
     d.insert("Subtype", Name::from(subtype));

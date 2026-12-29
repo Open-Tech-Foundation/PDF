@@ -14,6 +14,7 @@ use otf_pdf_doc::{StructureElement, StructureNode, TableScope, is_language_tag};
 use otf_pdf_syntax::{Dict, Name, ObjId, Object};
 
 use crate::content::Content;
+use crate::layers::{LAYER_ROLE, Layers};
 use crate::{Error, Result};
 
 /// The standard structure types of PDF 1.7 (ISO 32000-1 §14.8.4).
@@ -169,6 +170,8 @@ enum Kind<'a> {
     Element(&'a str),
     /// Not content: `Artifact`.
     Artifact,
+    /// A layer (D63): no structure either, but content to write.
+    Layer,
     /// An ID alone, which is SVG's: no structure.
     Transparent,
 }
@@ -176,6 +179,7 @@ enum Kind<'a> {
 fn kind<'a>(role: Option<&'a str>, alt: Option<&str>, lang: Option<&str>) -> Kind<'a> {
     match role {
         Some("Artifact") => Kind::Artifact,
+        Some(LAYER_ROLE) => Kind::Layer,
         // An empty role is none.
         Some(role) if !role.is_empty() => Kind::Element(role),
         _ if alt.is_some() || lang.is_some() => Kind::Element("Span"),
@@ -188,7 +192,7 @@ pub(crate) fn is_tagged(resolved: &ResolvedScene<'_>) -> bool {
     resolved.items().any(|item| match item {
         DrawItem::BeginTag {
             role, alt, lang, ..
-        } => !matches!(kind(role, alt, lang), Kind::Transparent),
+        } => !matches!(kind(role, alt, lang), Kind::Transparent | Kind::Layer),
         _ => false,
     })
 }
@@ -251,6 +255,9 @@ pub(crate) struct Marks {
     /// What the document's profiles want noted, and what was.
     wants: Wants,
     pub notes: Vec<(String, Note)>,
+    layers: Layers,
+    /// For each open tag, whether it is a layer.
+    in_layer: Vec<bool>,
 }
 
 /// Something drawn that a profile may not allow.
@@ -308,11 +315,12 @@ pub(crate) struct Wants {
 }
 
 impl Marks {
-    pub fn new(active: bool, wants: Wants, page: usize) -> Marks {
+    pub fn new(active: bool, wants: Wants, page: usize, layers: Layers) -> Marks {
         Marks {
             active,
             wants,
             page,
+            layers,
             ..Marks::default()
         }
     }
@@ -370,6 +378,11 @@ impl Marks {
         self.open = open;
     }
 
+    /// Whether the document has layers to put content in.
+    pub fn has_layers(&self) -> bool {
+        !self.layers.is_empty()
+    }
+
     /// Whether content is being marked.
     pub fn is_active(&self) -> bool {
         self.active
@@ -382,6 +395,7 @@ impl Marks {
             self.close(content);
             self.stack.push(Open::Artifact);
         }
+        self.in_layer.push(false);
     }
 
     /// Numbers a new stream of the page. One that is not marked has none.
@@ -401,13 +415,22 @@ impl Marks {
         alt: Option<&str>,
         lang: Option<&str>,
     ) {
+        self.close(content);
+        // Layers are marked whether the structure is or not.
+        let layer = matches!(kind(role, alt, lang), Kind::Layer)
+            .then(|| self.layers.resource(id.unwrap_or_default()))
+            .flatten();
+        self.in_layer.push(layer.is_some());
+        if let Some(name) = layer {
+            let names = [LAYER_ROLE, name.as_str()];
+            content.op(b"BDC", names.map(|n| Object::Name(Name::from(n))).to_vec());
+        }
         if !self.active {
             return;
         }
-        self.close(content);
         let in_artifact = self.stack.iter().any(|o| matches!(o, Open::Artifact));
         let open = match kind(role, alt, lang) {
-            Kind::Transparent => Open::Transparent,
+            Kind::Transparent | Kind::Layer => Open::Transparent,
             _ if in_artifact => Open::Artifact,
             Kind::Artifact => Open::Artifact,
             Kind::Element(role) => {
@@ -428,10 +451,13 @@ impl Marks {
     }
 
     pub fn end(&mut self, content: &mut Content) {
+        self.close(content);
+        if self.in_layer.pop() == Some(true) {
+            content.op(b"EMC", Vec::new());
+        }
         if !self.active {
             return;
         }
-        self.close(content);
         if let Some(Open::Element { .. }) = self.stack.pop() {
             self.events.push(TagEvent::Close);
         }
@@ -615,7 +641,7 @@ impl Tags {
                     let (depth, artifact) = stack.last().copied().unwrap_or_default();
                     let role = match kind(role, alt, lang) {
                         Kind::Element(role) if !artifact => role,
-                        Kind::Transparent => {
+                        Kind::Transparent | Kind::Layer => {
                             stack.push((depth, artifact));
                             continue;
                         }

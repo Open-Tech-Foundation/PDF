@@ -21,9 +21,9 @@ use otf_pdf_write::scene::{
     SceneBuilder, SceneUnit, SourceText, StrokeStyle, TextRenderMode, TextRun, Tiling,
 };
 use otf_pdf_write::{
-    Annotation, AnnotationKind, Bookmark, Info, LabelStyle, NoteIcon, PageBoxes, PageLabels,
-    PageLayout, PageMode, PdfA, PdfWriter, RenderingIntent, TableScope, TagAttributes, Target,
-    UaProfile, ViewerPreferences,
+    Annotation, AnnotationKind, Bookmark, Info, LAYER_ROLE, LabelStyle, Layer, NoteIcon, PageBoxes,
+    PageLabels, PageLayout, PageMode, PdfA, PdfWriter, RenderingIntent, TableScope, TagAttributes,
+    Target, UaProfile, ViewerPreferences,
 };
 
 /// Reads the input front to back; past its end, zeros.
@@ -276,10 +276,12 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                     1 => "Nonsense",
                     n => roles[n % roles.len()],
                 };
+                let layer = b.u8() % 6 == 1;
+                let role = if layer { LAYER_ROLE } else { role };
                 let id = name(b);
                 s.push_tag(&ContentTag {
-                    role: (b.u8() % 8 != 0).then_some(role),
-                    id: (b.u8() % 2 == 0).then_some(id.as_str()),
+                    role: (layer || b.u8() % 8 != 0).then_some(role),
+                    id: (layer || b.u8() % 2 == 0).then_some(id.as_str()),
                     alt: (b.u8() % 4 == 0).then_some("x"),
                     lang: (b.u8() % 4 == 0).then_some("ta"),
                 })
@@ -417,6 +419,11 @@ fuzz_target!(|data: &[u8]| {
         .map(|f| FontIdentity::new(f.fingerprint(), f.index()));
     if let Some(font) = font {
         w.add_font(FontRef(0), font);
+    }
+    // The IDs `name` gives most; another is refused.
+    if b.u8() % 4 != 0 {
+        w.add_layer("a", Layer::new("A")).expect("the first");
+        let _ = w.add_layer(name(&mut b), Layer::new("B").hidden().locked());
     }
     // ImageRef(0) is a small image with alpha, or sometimes arbitrary encoded
     // bytes (JPEG passthrough or decode); ImageRef(1) is never added.

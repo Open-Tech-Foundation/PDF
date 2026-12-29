@@ -421,7 +421,12 @@ impl<'w> PageWriter<'w> {
             .iter()
             .enumerate()
             .skip(at + 1)
-            .find(|(_, i)| !matches!(i, DrawItem::BeginTag { .. } | DrawItem::EndTag))?;
+            // Where one of them could be hidden without the other, a reader
+            // would lose the clip with the text.
+            .find(|(_, i)| {
+                self.marks.has_layers()
+                    || !matches!(i, DrawItem::BeginTag { .. } | DrawItem::EndTag)
+            })?;
         let DrawItem::BeginLayer {
             blend: BlendMode::SrcOver,
             alpha,

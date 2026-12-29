@@ -21,6 +21,11 @@ versioning: [SemVer](https://semver.org/).
   text and stamps look as the scenes given for them do. In tagged documents
   they are `Annot` elements, and PDF/UA wants their contents; PDF/A-1 refuses
   a highlight, which blends. Checked in poppler and pdf.js, and with veraPDF.
+- **otf-pdf-write:** layers that readers can show and hide (optional content,
+  D63): `PdfWriter::add_layer`, visible or hidden at first, and locked or not.
+  A scene puts content in one with a content tag of the role `OC`
+  (`LAYER_ROLE`), written as marked content `/OC`. Poppler and pdf.js hide
+  the ones that are off. PDF/A-1 refuses them.
 
 ### Changed
 - **otf-pdf-write:** `add_encoded_image` no longer converts an image to sRGB

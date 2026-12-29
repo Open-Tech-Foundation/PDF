@@ -52,6 +52,7 @@ mod fonts;
 mod gradient;
 mod icc;
 mod images;
+mod layers;
 mod links;
 mod page;
 mod resources;
@@ -79,6 +80,8 @@ use crate::content::Content;
 use crate::fonts::Fonts;
 use crate::images::ImageEntry;
 pub use crate::images::RenderingIntent;
+use crate::layers::Layers;
+pub use crate::layers::{LAYER_ROLE, Layer};
 pub use crate::links::{Bookmark, Target};
 use crate::links::{Destination, Link, PageSpace, Places};
 use crate::resources::{Group, MaskSource, Resources};
@@ -142,6 +145,9 @@ pub enum Error {
     InvalidCatalog(&'static str),
     /// A link's area or point is not finite, or the area is empty.
     InvalidLink(&'static str),
+    /// A scene puts content in a layer, named by its ID, that was not added
+    /// with [`PdfWriter::add_layer`].
+    UnknownLayer(String),
     /// An annotation cannot be shown: its area is not finite or is empty, or
     /// there is nothing to draw.
     InvalidAnnotation(&'static str),
@@ -219,6 +225,7 @@ impl fmt::Display for Error {
             Error::InvalidLink(why)
             | Error::InvalidDestination(why)
             | Error::InvalidCatalog(why) => f.write_str(why),
+            Error::UnknownLayer(id) => write!(f, "there is no layer with the ID {id:?}"),
             Error::InvalidAnnotation(why) => write!(f, "an annotation {why}"),
             Error::UnknownDestination(name) => {
                 write!(f, "there is no destination named {name:?}")
@@ -341,6 +348,7 @@ pub struct PdfWriter {
     images: BTreeMap<ImageRef, ImageEntry>,
     links: Vec<Link>,
     annotations: Vec<annotations::Record>,
+    layers: Layers,
     bookmarks: Vec<Bookmark>,
     destinations: BTreeMap<String, Destination>,
     page_labels: Vec<PageLabels>,
@@ -831,6 +839,7 @@ impl PdfWriter {
         shadow::Check::new(&self.shadows, &self.fonts, &self.images).scene(resolved, scale)?;
         let page = self.pages.len();
         self.tags.check(resolved, page)?;
+        self.layers.check(resolved)?;
         let wants = self.wants();
         let marked = wants.marked || tags::is_tagged(resolved);
         let mut writer = page::PageWriter::new(
@@ -839,7 +848,7 @@ impl PdfWriter {
             &mut self.streams,
             &mut self.resources,
             self.shadows,
-            Marks::new(marked, wants, page),
+            Marks::new(marked, wants, page, self.layers.clone()),
         );
         let (content, srgb_group) = writer.write(resolved, scale, width, height)?;
         let mut marks = writer.into_marks();
@@ -855,6 +864,41 @@ impl PdfWriter {
             marked,
         });
         Ok(())
+    }
+
+    /// Adds a layer that readers list, by its name, and let people show and
+    /// hide. What a scene draws inside a content tag of the role
+    /// [`LAYER_ROLE`] (`OC`) with the ID `id` is in it, on any page and in
+    /// any annotation added from now on. Layers may be used inside each
+    /// other: what is in two shows when both do. Readers list them in the
+    /// order they are added.
+    ///
+    /// The tag says nothing of the structure: a scene with no other tags is
+    /// still untagged. A layer hidden inside a group that casts a drop
+    /// shadow keeps its shadow, which is one image for the whole group.
+    ///
+    /// An empty ID or name, or an ID already added, is
+    /// [`Error::InvalidCatalog`]; a scene that names a layer that was not
+    /// added is [`Error::UnknownLayer`]. PDF/A-1 has no layers and refuses
+    /// them.
+    ///
+    /// ```
+    /// use otf_pdf_write::scene::ContentTag;
+    /// use otf_pdf_write::{LAYER_ROLE, Layer, PdfWriter};
+    ///
+    /// let mut writer = PdfWriter::new();
+    /// writer.add_layer("dimensions", Layer::new("Dimensions").hidden())?;
+    /// // In the scene, around what the layer holds:
+    /// let tag = ContentTag {
+    ///     role: Some(LAYER_ROLE),
+    ///     id: Some("dimensions"),
+    ///     ..ContentTag::default()
+    /// };
+    /// # let _ = tag;
+    /// # Ok::<(), otf_pdf_write::Error>(())
+    /// ```
+    pub fn add_layer(&mut self, id: impl Into<String>, layer: Layer) -> Result<()> {
+        self.layers.add(id.into(), layer)
     }
 
     /// Puts a note or markup on page `page` (0-based, already added), over
@@ -888,9 +932,10 @@ impl PdfWriter {
         let resolved = resolver.resolve(scene, &ResolveParams::new(target).without_culling());
         let scale = points_per_unit(resolved.physical_unit()?).ok_or(Error::UnitRequired)?;
         self.fonts.check(resolved.scene())?;
+        self.layers.check(&resolved)?;
         shadow::Check::new(&self.shadows, &self.fonts, &self.images).scene(&resolved, scale)?;
         // Not marked: an annotation is in the structure as an object.
-        let marks = Marks::new(false, self.wants(), page);
+        let marks = Marks::new(false, self.wants(), page, self.layers.clone());
         let mut writer = page::PageWriter::new(
             &mut self.fonts,
             &mut self.images,
@@ -1131,9 +1176,13 @@ impl PdfWriter {
                 xobjects.insert(name.as_str(), id);
             }
         }
-        let resources = self
+        let mut resources = self
             .resources
             .to_dict(font_objects, xobjects, &masks, &tilings);
+        let layers = self.layers.write(store)?;
+        if let Some((properties, _)) = &layers {
+            resources.insert("Properties", properties.clone());
+        }
         store.set(resources_id, Object::Dict(resources));
 
         let mut pages = Vec::with_capacity(self.pages.len());
@@ -1252,6 +1301,14 @@ impl PdfWriter {
                 .tags
                 .tree(&ids, &form_of, &link_objects, &annotation_objects);
             doc.set_structure(&[tree])?;
+        }
+        if let Some((_, properties)) = layers {
+            let id = doc
+                .catalog_id()
+                .ok_or(Error::Unsupported("a document without a catalog"))?;
+            let mut catalog = doc.catalog();
+            catalog.insert("OCProperties", properties);
+            doc.store_mut().set(id, Object::Dict(catalog));
         }
         if !self.bookmarks.is_empty() {
             let items = links::outline(&self.bookmarks, &places)?;
