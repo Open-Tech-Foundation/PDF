@@ -8,6 +8,22 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **Breaking, otf-pdf-write:** moved to 2D-Engine 0.7, Fonts 0.11 and
+  Pixels 0.10, whose types are in the API; and **otf-pdf-syntax** to
+  Compress 0.4. Nothing in how PDF uses the engine or fonts changed: only
+  code that sets `LayoutOptions::overflow_wrap` does, which is an
+  `OverflowWrap` now (Fonts 0.10). Flate streams have different bytes, and
+  are a little smaller, as Compress 0.4 packs them better; the three
+  committed example PDFs are regenerated for that alone. Their objects are
+  the same but for the `/ID` made from those bytes, and they render to the
+  same pixels.
+
+### Fixed
+- **otf-pdf-syntax:** a damaged Flate or Brotli stream, read leniently, keeps
+  everything that decodes before the damage. The output of the last 1 KiB of
+  input before it was lost.
+
 ### Internal
 - Decided (D59): `otf-pdf-render` will turn a page into a 2D-Engine scene, not
   into pixels, and the JBIG2, JPX and CCITT decoders go into `otf-pixels`.

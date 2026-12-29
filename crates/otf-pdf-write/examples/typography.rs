@@ -7,7 +7,8 @@
 use std::error::Error;
 
 use otf_fonts::{
-    Align, Direction, Feature, Font, LayoutOptions, LineHeight, Shaper, Tag, Variations, layout,
+    Align, Direction, Feature, Font, LayoutOptions, LineHeight, OverflowWrap, Shaper, Tag,
+    Variations, layout,
 };
 use otf_pdf_doc::{Info, SaveOptions};
 use otf_pdf_write::PdfWriter;
@@ -280,7 +281,7 @@ pub fn build() -> Result<Vec<u8>, Box<dyn Error>> {
                 .align(align)
                 .line_height(LineHeight::Fixed(6.4));
             if align == Align::Justify {
-                options.overflow_wrap = false;
+                options.overflow_wrap = OverflowWrap::Normal;
             }
             label(b, &fonts, name, 4.0, (20.0, y), &grey)?;
             draw_block(
