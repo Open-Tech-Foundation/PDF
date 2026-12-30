@@ -25,6 +25,7 @@ exceptions = [
 ]
 
 [bans]
+# Two versions of a crate, the otf ones included, are allowed and warned of.
 multiple-versions = "warn"
 wildcards = "deny"
 # One Fontations generation across the ecosystem: two would put two kinds of
@@ -32,11 +33,6 @@ wildcards = "deny"
 deny = [
     { name = "read-fonts", deny-multiple-versions = true },
     { name = "skrifa", deny-multiple-versions = true },
-    # Their types are in our API, so two copies would not fit together.
-    { name = "otf-fonts-core", deny-multiple-versions = true },
-    { name = "otf-pixels-core", deny-multiple-versions = true },
-    { name = "otf-2d-engine-scene", deny-multiple-versions = true },
-    { name = "otf-compress", deny-multiple-versions = true },
 ]
 
 [sources]

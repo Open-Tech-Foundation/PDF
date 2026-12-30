@@ -93,7 +93,8 @@ versioning: [SemVer](https://semver.org/).
 - `tsr interop` works with pikepdf 10, which renamed the call it checks files
   with, and allows a page without `/Resources`, which qpdf 12.4 warns of, if
   the file it was saved from has it.
-- `cargo deny` is a gate (`tsr deny`) and a CI job (D60).
+- `cargo deny` is a gate (`tsr deny`) and a CI job (D60). Two versions of an
+  otf crate are a warning, not an error.
 - Every fuzz target reports how many inputs reach what it tests, and
   `tsr fuzz` fails one under 20% (D60). The targets that read PDFs damage
   valid files and build pages around their input to get there. Of the text
