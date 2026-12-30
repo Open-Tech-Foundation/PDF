@@ -90,6 +90,9 @@ versioning: [SemVer](https://semver.org/).
   `Image::from_srgb_premultiplied` (Pixels 0.10) reads back. There was no copy
   of that conversion here to replace: nothing turns premultiplied pixels into
   straight ones.
+- `tsr interop` works with pikepdf 10, which renamed the call it checks files
+  with, and allows a page without `/Resources`, which qpdf 12.4 warns of, if
+  the file it was saved from has it.
 - `cargo deny` is a gate (`tsr deny`) and a CI job (D60).
 - Every fuzz target reports how many inputs reach what it tests, and
   `tsr fuzz` fails one under 20% (D60). The targets that read PDFs damage
