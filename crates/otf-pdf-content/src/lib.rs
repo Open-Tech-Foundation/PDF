@@ -8,6 +8,7 @@
 #![forbid(unsafe_code)]
 
 mod device;
+mod fonts;
 mod interp;
 mod matrix;
 mod ops;

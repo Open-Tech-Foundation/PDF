@@ -11,7 +11,9 @@
 //! [`Limits::max_compression_ratio`] while it produces output, so a
 //! decompression bomb is stopped before it allocates, not after.
 
-use otf_compress::{ErrorKind, Level, LzwDecoder, ZlibStream, brotli, deflate, runlength};
+use otf_compress::{
+    ErrorKind, Level, LzwDecoder, Progress, Status, ZlibStream, brotli, deflate, runlength,
+};
 
 use crate::diag::{DiagnosticKind, Diagnostics};
 use crate::error::{Error, Result};
@@ -215,23 +217,25 @@ fn flate(input: &[u8], out: &mut Output<'_>) -> Result<()> {
     }
 }
 
-/// Input is fed to the streaming decoders in pieces this size, so the size
-/// and ratio limits are checked as output grows (one piece of deflate expands
-/// to at most about 1 MiB), and a corrupt stream loses only the output of the
-/// piece that failed.
-const FEED: usize = 1024;
+/// Output is taken from the streaming decoders in pieces this size, so the
+/// size and ratio limits are checked as it grows.
+const PIECE: usize = 32 * 1024;
 
-/// The push-and-finish shape every `otf-compress` streaming decoder shares.
+/// The shape every `otf-compress` streaming decoder shares.
 trait Streaming {
-    fn push(&mut self, data: &[u8]) -> otf_compress::Result<Vec<u8>>;
+    fn decode_into(&mut self, input: &[u8], output: &mut [u8]) -> otf_compress::Result<Progress>;
     fn finish(&mut self) -> otf_compress::Result<Vec<u8>>;
 }
 
 macro_rules! streaming {
     ($($t:ty),*) => {$(
         impl Streaming for $t {
-            fn push(&mut self, data: &[u8]) -> otf_compress::Result<Vec<u8>> {
-                <$t>::push(self, data)
+            fn decode_into(
+                &mut self,
+                input: &[u8],
+                output: &mut [u8],
+            ) -> otf_compress::Result<Progress> {
+                <$t>::decode_into(self, input, output)
             }
             fn finish(&mut self) -> otf_compress::Result<Vec<u8>> {
                 <$t>::finish(self)
@@ -241,17 +245,24 @@ macro_rules! streaming {
 }
 streaming!(ZlibStream, deflate::Decoder, brotli::Decoder);
 
-/// Runs `decoder` over `input` into `out`. What decoded before an error stays
-/// in `out`, for the caller's lenient repair.
+/// Runs `decoder` over `input` into `out`. Everything that decodes before an
+/// error is in `out`, for the caller's lenient repair.
 fn stream(
     mut decoder: impl Streaming,
-    input: &[u8],
+    mut input: &[u8],
     out: &mut Output<'_>,
     errors: &FilterErrors,
 ) -> Result<()> {
-    for piece in input.chunks(FEED) {
-        let bytes = decoder.push(piece).map_err(|e| errors.map(&e))?;
-        out.extend(&bytes)?;
+    let mut piece = vec![0; PIECE];
+    loop {
+        let step = decoder
+            .decode_into(input, &mut piece)
+            .map_err(|e| errors.map(&e))?;
+        out.extend(piece.get(..step.produced).unwrap_or_default())?;
+        input = input.get(step.consumed..).unwrap_or_default();
+        if step.status != Status::NeedsOutput {
+            break;
+        }
     }
     let bytes = decoder.finish().map_err(|e| errors.map(&e))?;
     out.extend(&bytes)
@@ -860,8 +871,8 @@ mod tests {
     }
 
     #[test]
-    fn flate_across_many_feeds() {
-        // Larger than one feed of input, so the stream crosses pieces.
+    fn flate_across_many_pieces() {
+        // Larger than one piece of output, so the stream crosses pieces.
         let mut x = 1u32;
         let text: Vec<u8> = (0..200_000)
             .map(|_| {
@@ -870,7 +881,7 @@ mod tests {
             })
             .collect();
         let z = zlib(&text);
-        assert!(z.len() > FEED * 4);
+        assert!(text.len() > PIECE * 4);
         assert_eq!(data(&z, "FlateDecode"), text);
     }
 
@@ -890,6 +901,18 @@ mod tests {
         let diags = Diagnostics::default();
         assert_eq!(lenient(&z, "FlateDecode", &diags).data, b"checksum matters");
         assert_eq!(diags.snapshot()[0].kind, DiagnosticKind::TruncatedStream);
+    }
+
+    #[test]
+    fn damaged_flate_keeps_all_that_decodes_before() {
+        // Nothing past the damage can be read, but all before it is there,
+        // in a stream far shorter than a piece too.
+        let text: Vec<u8> = (0..600u32).map(|i| (i * i % 251) as u8).collect();
+        let mut z = zlib(&text);
+        z.truncate(z.len() - 8);
+        let diags = Diagnostics::default();
+        let out = lenient(&z, "FlateDecode", &diags).data;
+        assert!(out.len() > 500 && text.starts_with(&out), "{}", out.len());
     }
 
     #[test]

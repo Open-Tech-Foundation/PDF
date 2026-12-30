@@ -10,6 +10,7 @@ mod cid_tables;
 mod cmap;
 mod fonts;
 mod glyphs;
+mod ranges;
 #[allow(missing_docs)]
 mod tables;
 mod type1;

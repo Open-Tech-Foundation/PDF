@@ -10,7 +10,7 @@ and by poppler's pdfinfo, which must agree on the page count.
 
     scripts/check-interop.py [external-sample-step]   (default 25)
 
-Needs pikepdf and poppler-utils, and a built CLI (cargo build --release).
+Needs pikepdf 10 or later and poppler-utils, and a built CLI (cargo build --release).
 """
 
 import subprocess
@@ -49,20 +49,30 @@ def poppler_pages(path, password=""):
 def qpdf_problems(path, password=""):
     try:
         with pikepdf.open(path, password=password) as pdf:
-            return pdf.check()
+            return pdf.check_pdf_syntax()
     except Exception as e:  # noqa: BLE001 - any failure to open is a finding
         return [f"cannot open: {e}"]
 
 
-def check(path, expected_pages, password="", inherited=False):
+# A page without /Resources, which qpdf 12.4 warns of. A save keeps the page as
+# it was, so what it writes has this if its source does.
+NO_RESOURCES = "Resources is missing or invalid"
+
+
+def check(path, expected_pages, password="", inherited=False, no_resources=False):
     """Problems qpdf and poppler find in `path`, as strings. With
     `inherited`, qpdf's warnings are not counted: an incremental save keeps
-    the original bytes, so damage qpdf already reported there remains."""
+    the original bytes, so damage qpdf already reported there remains. With
+    `no_resources`, the source has pages without /Resources."""
     problems = []
     try:
         with pikepdf.open(path, password=password) as pdf:
             if not inherited:
-                problems += [f"qpdf: {p}" for p in pdf.check()]
+                problems += [
+                    f"qpdf: {p}"
+                    for p in pdf.check_pdf_syntax()
+                    if not (no_resources and NO_RESOURCES in p)
+                ]
             if len(pdf.pages) != expected_pages:
                 problems.append(f"qpdf pages {len(pdf.pages)} != {expected_pages}")
     except Exception as e:  # noqa: BLE001 - any failure to open is a finding
@@ -94,7 +104,9 @@ def main():
             pages = our_pages(src, pw)
             if not pages:
                 continue  # we cannot read it (or it has no pages): nothing to write
-            damaged = bool(qpdf_problems(src, pw))
+            found = qpdf_problems(src, pw)
+            damaged = bool(found)
+            no_resources = any(NO_RESOURCES in p for p in found)
             variants = [
                 ("full", [], ""),
                 ("classic", ["--classic-xref"], ""),
@@ -112,7 +124,7 @@ def main():
                     continue
                 checked += 1
                 inherited = label == "incremental" and damaged
-                for problem in check(out, pages, out_pw, inherited):
+                for problem in check(out, pages, out_pw, inherited, no_resources):
                     print(f"FAIL {src.relative_to(root)} [{label}]: {problem}")
                     failures += 1
             if not pw:

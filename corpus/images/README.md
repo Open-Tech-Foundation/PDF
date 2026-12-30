@@ -7,4 +7,4 @@ quadrants: cyan, magenta (top), yellow, black (bottom).
 | File | What |
 |---|---|
 | `cmyk-adobe.jpg` | CMYK with an Adobe `APP14` marker, samples inverted, as Adobe applications write them |
-| `cmyk-plain.jpg` | CMYK with no marker, samples as they are |
+| `cmyk-unmarked.jpg` | The same file without its marker: samples inverted, and nothing says so |

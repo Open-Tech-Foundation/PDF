@@ -27,7 +27,7 @@ PDF 1.7 is the default; it is the base for PDF/A-2/3 (e-invoicing) and PDF/UA-1,
 A lazily parsed, immutable base plus a copy-on-write overlay, with incremental and full save. Chosen over a reader/writer split (the hayro and krilla model) because editing, incremental save and signing need a single editable model, and laziness keeps large files cheap.
 
 ## D7: Interpreter → Device abstraction
-One content interpreter feeds text extraction, conformance checks, raster and SVG output through a `Device` trait.
+One content interpreter feeds text extraction, conformance checks and rendering through a `Device` trait. Rendering is one device, which builds a scene (D59).
 
 ## D8: Signatures, full modern scope, added in phases
 - Verification covers legacy formats through PAdES B-LTA, DocMDP/FieldMDP, analysis of incremental updates, and online or offline revocation.
@@ -35,7 +35,7 @@ One content interpreter feeds text extraction, conformance checks, raster and SV
 - Signer, timestamp-authority and network access are injected traits.
 
 ## D9: Image codecs
-Raster work and common codecs come from `otf-pixels`. The PDF-specific decoders (JBIG2, JPX, CCITT) are placed in Phase 8; whether they live in `otf-pixels` or `otf-pdf-render` is still open.
+Raster work and common codecs come from `otf-pixels`. The PDF-specific decoders (JBIG2, JPX, CCITT) are needed in Phase 8 and go into `otf-pixels` too (D59).
 
 ## D10: Runs on the CPU offload tier (superseded by D22)
 Heavy `runtime:pdf` operations never run on the isolate thread, unlike WebCrypto in es-runtime.
@@ -236,7 +236,7 @@ The scene stays pure drawing (D35): links and bookmarks are given to the writer,
 - Checked by rendering each face with poppler next to the same glyphs filled as outlines from `otf-fonts` at that position (a 1-pixel shift allowed for text placement). Writing the default instance for a bold run fails it on half the inked pixels. The test fonts are Fonts' (`corpus/fonts`).
 
 ## D43: CMYK JPEGs
-`otf-pixels` 0.7 reads a JPEG's header without decoding it (`read_jpeg_header`), as asked. A JPEG whose header it reads (8-bit, baseline or progressive Huffman: what every PDF reader decodes) is embedded as it is; 12-bit, arithmetic and lossless JPEGs are refused by it, as before. Its colour model gives the space: grey, RGB (YCbCr or RGB), or `DeviceCMYK` for CMYK and YCCK (the reader undoes YCCK's transform). A four-component JPEG with an Adobe `APP14` marker stores its samples inverted, as Adobe applications and Pillow write them, so it gets `/Decode [1 0 1 0 1 0 1 0]`, which is how poppler and pdf.js read such files. Checked by rendering both kinds (`corpus/images`, from `scripts/generate-test-images.py`) in their four process colours; leaving out the `/Decode` fails the inverted one.
+`otf-pixels` 0.7 reads a JPEG's header without decoding it (`read_jpeg_header`), as asked. A JPEG whose header it reads (8-bit, baseline or progressive Huffman: what every PDF reader decodes) is embedded as it is; 12-bit, arithmetic and lossless JPEGs are refused by it, as before. Its colour model gives the space: grey, RGB (YCbCr or RGB), or `DeviceCMYK` for CMYK and YCCK (the reader undoes YCCK's transform). A four-component JPEG with an Adobe `APP14` marker stores its samples inverted, as Adobe applications and Pillow write them, so it gets `/Decode [1 0 1 0 1 0 1 0]`, which is how poppler and pdf.js read such files. Since Pixels 0.11 so does one without the marker: Pixels takes it as inverted too, as libvips and Chrome do (its ADR-0025, `JpegHeader::ink_inversion`), and the PDF is to look like the image it opens. Such a file that does store full ink as 255 comes out inverted, there as here. Checked by rendering both kinds (`corpus/images`, from `scripts/generate-test-images.py`) in their four process colours; leaving out the `/Decode` fails either.
 
 ## D44: CID-keyed CFF as bare CFF
 `otf-fonts` 0.3 gives a subset's bare CFF (`Subset::cff`, its D30), as asked in D42.
@@ -287,6 +287,7 @@ The six reading targets fuzz what a PDF file feeds us. The writer's inputs are t
 - **Resolution** is a writer option: `set_shadow_resolution`, 150 dpi by default, at the page's scale (points per unit × the transform's longer axis), for pages added afterwards.
 - **Limit.** `set_max_mask_pixels`, 2²⁴ by default. A mask over it is `Error::ShadowTooLarge`, checked for every shadow before anything of the page is written: a shadow is never dropped or drawn coarser to fit.
 - **Checked** against 2D-Engine's CPU render of the same sRGB scene, Tailwind's `shadow-sm` to `shadow-2xl` and `inset-shadow-sm`, a zero-blur shadow, shadows past the page's edge, and a shadow in a translucent layer. Poppler's Cairo backend at 96 dpi is within 2 codes away from the box's edge and 6 on it (16 for dense shadows). Poppler's Splash and Ghostscript, shrinking the 150 dpi mask to 96 dpi, sample it about a pixel off, which darkens small shadows by up to 15 codes next to the box. Both match from 192 dpi up, where they enlarge the mask, so the test checks Splash at 192 dpi. That is how those renderers scale soft masks, not the file. Text extraction is unchanged by shadows, through our extractor and `pdftotext`.
+- **Since 2D-Engine 0.8** a box may have elliptical corners (its D-119), and its clip has the same ellipses; a shadow without blur has a hard edge in the mask (its D-120), where the least blur was. At 96 dpi the corner pixel of such a shadow is up to 38 codes from the engine's, as the mask's pixels do not line up with the page's.
 - The writer fuzz target draws shadows with arbitrary values, resolution and limit (D47).
 
 ## D50: Blend space
@@ -382,3 +383,73 @@ D55 left part 1 out. It is the one part that forbids transparency, which D56 add
 - **Refused as well:** at level A the roles PDF 1.4 does not have (`THead`, `TBody`, `TFoot`, ruby and warichu), which veraPDF fails too; attachments, layers, OpenType font files (a name-keyed CFF font), JPEG 2000.
 - **The audit** has part 1's clause for each shared rule, and rules of its own. On veraPDF's files for 1a and 1b it reports three conforming ones, for objects that nothing uses, now in `corpus/baseline/pdfa.txt`.
 - Checked with veraPDF: the report sample without transparency at 1b and 1a. A page of every D56 and D57 feature passes 2b, 2u, 2a, 3b, 3u, 3a and PDF/UA-1.
+
+## D59: Rendering a page gives a 2D-Engine scene
+Phase 8 was planned as a raster device drawing into `otf-pixels` buffers, beside an SVG device. It is one device instead: `otf-pdf-render` turns a page into a 2D-Engine scene.
+- **One result, many uses.** A scene can be shown by the browser, rendered to an image by the engine's backends, and written as SVG by `otf-2d-engine-svg`. It can also be written back as PDF by `otf-pdf-write`.
+- **PDF keeps no rasterizer.** Coverage, blending, groups, masks and filters are the engine's, where they are tested and made fast once. The writer already describes pages by scenes (D35), so reading and writing meet in the same model.
+- **Image codecs go into `otf-pixels`:** JBIG2 (generic, symbol and halftone regions), JPX (JPEG 2000) and CCITT G3/G4. They are image formats with uses beyond PDF, and Pixels has the fuzzing and limits for decoders. This closes the question D9 left open.
+- **Needed from 2D-Engine,** as a scene cannot say them yet:
+  - mesh shadings: free-form and lattice-form Gouraud triangles, Coons and tensor-product patches (PDF types 4 to 7). Function-based shadings (type 1) are not in this list; how to draw them is decided in Phase 8;
+  - colour through ICC profiles, CMYK as the output intent or a profile defines it, and Lab.
+- Until the engine has these, a page that uses them is reported by a diagnostic rather than drawn wrong without a word.
+
+## D60: Supply-chain and fuzz-reach gates
+As in Fonts, 2D-Engine and Pixels.
+- **`tsr deny`** and a CI job run `cargo deny check`: advisories, yanked crates, licences and sources. The licences are the ecosystem's four. BSD-3-Clause is excepted for `brotli` and `alloc-no-stdlib` by name: they are the encoder our tests make streams with, and no published crate of ours has them.
+- **One copy** of `read-fonts` and `skrifa` is required, as two would put two kinds of font in one program. Two versions of any other crate, the otf ones included, are allowed: `cargo deny` warns of them and passes.
+- **Reach.** A fuzz target that refuses its inputs early finds nothing and still passes, as the writer's did until 0.6. Each target now says at its top what counts as reaching what it tests, reports how many inputs did, and `tsr fuzz` fails one under 20%. The readers get there with files damaged in up to four bytes, and pages made around the input; the writer with long seeded inputs.
+
+## D61: Images in ICC profiles
+- **As they are.** An image that carries an ICC profile is written in it (`ICCBased`), its pixels unconverted, a JPEG byte for byte. Converting to sRGB would clip what sRGB lacks, and a JPEG would have to be decoded and encoded again. A caller who wants sRGB opens the image with `otf-pixels`, which converts by default, and uses `add_image`.
+- **sRGB profiles too.** They are written like any other: which profiles are sRGB in all but name is `otf-pixels`' judgement, not ours, and one is embedded once however many images use it.
+- **A profile that cannot be the pixels'** (damaged, a device link, another colour model) is left out, as browsers and `otf-pixels` do, and the image is in the device's space.
+- **PDF/A.** Part 1 allows ICC version 2 only, the others up to 4. A newer one is a violation naming the element, not a conversion.
+- **Intent.** Set for each image (`/Intent`). Everything else a scene draws is in device or spot colours, for which an intent says nothing, so there is no `ri` operator.
+- Drop shadows and masks, which 2D-Engine renders, take the pixels converted to sRGB.
+
+## D62: Annotations are drawn by scenes
+- **An appearance is a scene**, written by the same code as a page's. Those of notes, marked text and ink are built here. Free text and stamps take the caller's scene: this crate lays out no text (D35), and otf-fonts already does.
+- **At its own size.** A caller's scene is drawn from the top-left corner of its area in its own unit, not stretched to it, and cut off outside.
+- **Highlights multiply** with the page, so the text under them stays readable. PDF/A-1 has no transparency and refuses them by name; an opaque highlight would hide the text.
+- **Quadrilaterals** are written top left, top right, bottom left, bottom right, as Acrobat does and readers expect, not counterclockwise as ISO 32000-1 has it.
+- **They print**, which PDF/A asks for, and notes neither zoom nor turn.
+- **Tagged**, each is an `Annot` element after everything else (`Span` in PDF/A-1a, as PDF 1.4 has no `Annot`). PDF/UA-1 refuses one without contents.
+- No dates are written: the same input gives the same bytes.
+- Editing the annotations of an existing file is Phase 4's.
+
+## D63: Layers are content tags
+- **A tag of the role `OC`**, whose ID is the layer's, puts what it holds in a layer, written as marked content `/OC`. Scenes have no word for optional content, and need none: tags already nest strictly with scene layers, are never drawn, and are for vector writers. The role is PDF's own for it, and no structure type has the name.
+- **Outside the structure.** Such a tag is no element, and does not make a document tagged.
+- **Added first.** `add_layer` gives a layer its name and state, and a scene that names another is refused, so a misspelt ID is an error and not content that always shows.
+- **One configuration**, named, listing every layer, without automatic states, as PDF/A-2 and PDF/UA-1 ask. So no separate state for printing.
+- **A text clip** is drawn with the text it repeats (D56) only if no tag is between them in a document with layers: a reader that skips hidden text skips its clip too.
+- **A drop shadow** is one image for its whole group, so a layer hidden inside it keeps its shadow.
+
+## D64: Palettes and stencils
+- **Palette.** An image of 256 colours or fewer, that would take fewer bits a pixel, is compressed both ways, and written as `Indexed` when that and its palette are smaller. Greys gain only below 8 bits. The colours are in order of value, so the same image gives the same bytes. Its soft mask, if it has one, and its ICC profile (the palette's base) stay.
+- **Stencil.** An image whose pixels are each opaque in one colour or fully transparent is an `ImageMask` of one bit, painted in that colour. It needs no soft mask, and so is no transparency: PDF/A-1 takes it, and its page needs no blending group.
+- **Not stencils:** an image in an ICC profile, as the colour a page sets is in a device's space, and one with partly transparent edges, which a stencil would make hard.
+- Smooth sampling is still asked for with `/Interpolate`. A stencil's edges stay harder than a soft mask's when it is enlarged, in readers that do not smooth stencils.
+- JPEGs are kept as they are, whatever they show.
+
+## D65: Font tables are looked up, not read through
+- **Cause.** `CMap::codes` compared each byte shown with every code space range, once for each code length: 99,000 ranges and 2,000,000 bytes are 8 × 10¹¹ comparisons, from a file of 445 KB. Stack samples of that file were all in that loop. CIDs, `ToUnicode`, `/W` and `/W2` had the same loop for each character, over their own ranges.
+- **Ranges** (`Ranges`) are sorted once into pieces that do not overlap, each with the range that wins there, the last given, as before. There are at most twice as many pieces as ranges, whatever overlaps, and no range is expanded. A lookup is a binary search.
+- **Code space** (`CodeSpace`). A range is a block: each byte has its own bounds, so `<8140> <9FFC>` is not one run of numbers. Those that are one run are sorted, merged and searched. For the others there is one bit for each block, place and byte value; a code is in the space if some block's bit is set for all its bytes.
+- **Limits, as errors.** Blocks cost time for every character still, one step for 64, so there may be 256 (`max_code_space_blocks`); real CMaps have fewer than ten. `max_font_entries` replaces a cut-off that dropped the rest in silence. `max_code_text` is ISO 32000-2's 512 bytes for a code's text, as that text is copied for every character. A font over a limit fails the page: `FontLoader::load` returns a `Result` for it.
+- **Loading.** Font dictionaries that are no objects are kept for the content stream that names them, and the parts fonts share for the document, so that many small fonts cannot each read one large table again.
+- The output still grows with the characters shown, each up to 512 bytes of text. `max_decoded_size` bounds the characters; hosts that take uploads should lower it.
+
+## D66: Letter-spaced words carry their text
+Amends D37's text extraction. `scripts/measure-letter-spacing.py` (`tsr measure:letter-spacing`) gives the numbers here, from poppler 25.03.0 and pdf.js 6.5.438.
+- **Why.** Readers find words by the gaps between glyphs, and letter spacing is gaps. Typeset's "INVOICE" at 0.1 em (`tracking-widest`) came back from `pdftotext` as "INVOI CE". At exactly 0.1 em rounding decides: of 13 sizes, 4 read back whole.
+- **Not `Tc`.** The idea was that readers count character spacing into each glyph's advance. They do not: written as `Tc`, 3 of the 13 read back whole, and elsewhere it is as gaps are, or worse (0.15 em with `-raw`: 9 against 13).
+- **`/ActualText`.** Each word is in a `/Span` whose `/ActualText` is its characters. Poppler gives all 13 sizes whole at every spacing measured, 0.025 to 0.4 em, with `-raw` and without. Glyphs keep their places and their `ToUnicode`. Spaces are glyphs between the spans, and a word of one cluster has no gaps, so needs no span.
+- **What is letter-spaced.** Since 2D-Engine 0.8 a run can say (`TextRun::letter_spacing`, its D-121), and is believed: any spacing but zero is letter spacing, and zero is none, whatever the positions are. Nothing is shaped. `None` says the producer did not tell; then the writer finds out from the positions, which do not say why glyphs are where they are. It shapes the run's text in its own font (`otf-fonts-shape`, as letter-spaced text is shaped: without optional ligatures; else with them; else without kerning) and takes the first that gives the run's glyphs and clusters and leaves one step. The step is what each cluster in a word is moved by beyond that shaping, and has to be the same for all, to 1/10,000 em, under which the writer takes positions for rounding. If it is zero the text is plain, kerned or not; if not, it is letter-spaced. Steps next to a space do not count, as justification and word spacing add to them. Runs in which no glyph in a word is off its advance are plain without shaping.
+- **Where shaping cannot tell,** the run is written as before: glyphs that default shaping does not give (small capitals, say), or uneven steps. Kerning that depends on a language the scene does not name could pass for spacing only if it moved every pair in the run alike; the span would still say the right text. A producer that sets `letter_spacing` avoids all of this, and the cost of shaping.
+- **Runs without source text or clusters** are not looked at: a run without text has none to give, and one with its text whole is in one `/ActualText` already.
+- **Right-to-left runs stay letter by letter.** Poppler reads a replacement of several letters there backwards (D37), so a span would turn a Hebrew word that reads right today around.
+- **In tagged documents** the spans are inside the element's marked content, and have no MCID. ISO 32000-2, 14.6 lets marked content nest. veraPDF passes it for PDF/UA-1 and every PDF/A profile, and pdf.js reads each element whole. Poppler's structure mode (`pdfinfo -struct-text`) does not: it takes the end of any marked content inside an element's, a `/Lang` span too, for the end of the element's. Tamil and other clusters in `/ActualText` have met that since D53. `pdftotext` is not affected.
+- **pdf.js** does not read `/ActualText`, so it still splits words spaced by more than about 0.1 em: at 0.15 em none of the 13 is whole, however written. Up to 0.1 em all are.
+- In our extractor a letter-spaced word is one `TextChar`, as other replacements are.

@@ -8,6 +8,101 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
+### Added
+- **otf-pdf-write:** images that carry an ICC profile are written in it, as
+  `ICCBased`, each profile once (D61), and `PdfWriter::set_image_intent` sets
+  an image's rendering intent (`RenderingIntent`, `/Intent`). A CMYK JPEG
+  with a profile is allowed in PDF/A, where one without is not. A profile
+  newer than the PDF/A part allows is a violation that names the element.
+  Checked in poppler, and with veraPDF for PDF/A-1b, -2b and -3b.
+- **otf-pdf-write:** annotations (`PdfWriter::add_annotation`, D62): notes,
+  highlights, underlines, strikeouts, free text, stamps and ink, each with an
+  appearance stream, so readers show them without `/NeedAppearances`. Free
+  text and stamps look as the scenes given for them do. In tagged documents
+  they are `Annot` elements, and PDF/UA wants their contents; PDF/A-1 refuses
+  a highlight, which blends. Checked in poppler and pdf.js, and with veraPDF.
+- **otf-pdf-write:** layers that readers can show and hide (optional content,
+  D63): `PdfWriter::add_layer`, visible or hidden at first, and locked or not.
+  A scene puts content in one with a content tag of the role `OC`
+  (`LAYER_ROLE`), written as marked content `/OC`. Poppler and pdf.js hide
+  the ones that are off. PDF/A-1 refuses them.
+- **otf-pdf-write:** an image of 256 colours or fewer is written with a
+  palette (`Indexed`, 1 to 8 bits a pixel) when that is smaller, and one
+  whose pixels are all one colour or fully transparent as a stencil
+  (`ImageMask`) painted in it, which is no transparency, so PDF/A-1 takes it
+  (D64). `otf-pixels` decodes both to the pixels given.
+
+### Changed
+- **otf-pdf-write:** `add_encoded_image` no longer converts an image to sRGB
+  from its profile, or ignores a JPEG's: it writes the pixels as they are, in
+  that profile.
+- **otf-pdf-text:** a letter-spaced word our writer wrote comes back as one
+  `TextChar` holding the whole word, as any `/ActualText` does, and not one
+  for each letter (D66). Code that counts or places letters by `TextChar`
+  sees fewer. The text itself is the same.
+- **Breaking, otf-pdf-write:** moved to 2D-Engine 0.8, Fonts 0.12 and
+  Pixels 0.11, whose types are in the API; and **otf-pdf-syntax** to
+  Compress 0.4. Code that sets `LayoutOptions::overflow_wrap` changes, as it
+  is an `OverflowWrap` now (Fonts 0.10). Box shadows may have elliptical
+  corners, and one without blur has hard edges in its mask. Conic gradients
+  are refused by name, as PDF has no shading for them. Flate streams have
+  different bytes, and are a little smaller, as Compress 0.4 packs them
+  better; the three committed example PDFs are regenerated for that alone.
+  Their objects are the same but for the `/ID` made from those bytes, and
+  they render to the same pixels.
+
+### Fixed
+- **otf-pdf-write:** a CMYK JPEG without an Adobe marker is written with the
+  `/Decode` that inverts it, as one with the marker is. Pixels 0.11 opens
+  both as inverted, as Chrome and libvips do, so the PDF now looks like the
+  image. One that stores full ink as 255, without a marker, was right before
+  and is now inverted.
+- **otf-pdf-syntax:** a damaged Flate or Brotli stream, read leniently, keeps
+  everything that decodes before the damage. The output of the last 1 KiB of
+  input before it was lost.
+- **otf-pdf-write:** letter-spaced words read back whole. Poppler takes the
+  gaps in them for spaces at some sizes ("INVOI CE" at 0.1 em), so each word
+  carries its text as `/ActualText` (D66). Nothing moves. Text that is only
+  kerned, and right-to-left text, is written as before. A run that says its
+  spacing (`TextRun::letter_spacing`, 2D-Engine 0.8) is taken at its word;
+  others are shaped again to tell spacing from kerning. pdf.js does not read
+  `/ActualText`, and still splits words spaced by more than about 0.1 em.
+- **otf-pdf-font:** a small file could keep text extraction busy for minutes
+  (a 445 KB one, over a minute): the code space of a CMap was read from the
+  start for every byte shown, and its CID and Unicode ranges, and `/W` and
+  `/W2`, for every character. All are put in order once now, and looked up
+  (D65). That file takes 0.08 s. A font written in a page's resources is
+  loaded once for each content stream, not at every `Tf`, and CMaps, widths
+  and font programs that several fonts share are read once.
+- **Breaking, otf-pdf-font, otf-pdf-content, otf-pdf-syntax:** a font table
+  over a limit is `Error::Limit`, where entries past 1,048,576 were dropped
+  and a CMap too large to decode read as none. The limits are
+  `Limits::max_font_entries`, `max_code_space_blocks` and `max_code_text`,
+  each with its `LimitKind`. So `FontLoader::load`, `load_font` and
+  `CMap::parse` return a `Result`, and `CMap::parse` takes the `Limits`.
+
+### Internal
+- `tsr measure:letter-spacing` measures how poppler and pdf.js read
+  letter-spaced text (D66).
+- Decided (D59): `otf-pdf-render` will turn a page into a 2D-Engine scene, not
+  into pixels, and the JBIG2, JPX and CCITT decoders go into `otf-pixels`.
+- **otf-pdf-write:** a test holds the pixels given to 2D-Engine to what
+  `Image::from_srgb_premultiplied` (Pixels 0.10) reads back. There was no copy
+  of that conversion here to replace: nothing turns premultiplied pixels into
+  straight ones.
+- `tsr interop` works with pikepdf 10, which renamed the call it checks files
+  with, and allows a page without `/Resources`, which qpdf 12.4 warns of, if
+  the file it was saved from has it.
+- `cargo deny` is a gate (`tsr deny`) and a CI job (D60). Two versions of an
+  otf crate are a warning, not an error.
+- Every fuzz target reports how many inputs reach what it tests, and
+  `tsr fuzz` fails one under 20% (D60). The targets that read PDFs damage
+  valid files and build pages around their input to get there. Of the text
+  target's inputs, a quarter are the content of a page and half the tables of a
+  composite font, and it starts from CMaps made to be slow (D65).
+
 ## [0.6.0] - 2026-12-23
 
 ### Added

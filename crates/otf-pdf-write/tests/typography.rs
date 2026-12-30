@@ -10,8 +10,8 @@ use std::collections::HashMap;
 use std::process::Command;
 
 use otf_fonts::{
-    Align, Direction, Feature, Font, Layout, LayoutOptions, LineHeight, Shaper, Tag, Variations,
-    layout,
+    Align, Direction, Feature, Font, Layout, LayoutOptions, LineHeight, OverflowWrap, Shaper, Tag,
+    Variations, layout,
 };
 use otf_pdf_doc::Document;
 use otf_pdf_syntax::OpenOptions;
@@ -169,7 +169,7 @@ fn justification_fills_the_measure_and_other_alignments_hold() {
         .width(150.0)
         .align(Align::Justify)
         .line_height(LineHeight::Fixed(6.4));
-    justify.overflow_wrap = false;
+    justify.overflow_wrap = OverflowWrap::Normal;
     let block = laid(typography::PARAGRAPH, &[&latin], &justify);
     assert!(block.lines.len() >= 3);
     for line in &block.lines[..block.lines.len() - 1] {

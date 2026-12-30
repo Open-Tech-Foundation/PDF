@@ -76,6 +76,8 @@ enum Check {
     GroupsHoldNoContent,
     /// Links are in a `Link` element with a description.
     Links,
+    /// Every other annotation says what it is.
+    Annotations,
     /// Every glyph has its text, and none is `.notdef`.
     GlyphText,
 }
@@ -155,6 +157,10 @@ const UA1: &[Rule] = &[
     Rule {
         clause: "7.9",
         check: Check::Identified(&["Note"]),
+    },
+    Rule {
+        clause: "7.18.1",
+        check: Check::Annotations,
     },
     Rule {
         clause: "7.18.5",
@@ -333,6 +339,13 @@ impl<'a> Audit<'a> {
                              (PdfWriter::add_tagged_link ties a link to its text)"
                                 .into(),
                         ));
+                    }
+                }
+            }
+            Check::Annotations => {
+                for (element, note) in self.notes {
+                    if *note == Note::Undescribed {
+                        out.push((element.clone(), note.problem().into()));
                     }
                 }
             }

@@ -2,19 +2,22 @@
 //! split into codes, codes to CIDs, and codes to Unicode.
 //!
 //! Ranges are kept as ranges, not expanded, so a hostile `<0000> <FFFF>`
-//! costs one entry.
+//! costs one entry, and put in order once, so that a code is found without
+//! reading them all (D65).
 
 use otf_pdf_syntax::lexer::{Lexer, Token};
+use otf_pdf_syntax::{Error, LimitKind, Limits, Result};
+
+use crate::ranges::{CodeSpace, Ranges, number};
 
 /// A parsed CMap.
 #[derive(Debug, Clone, Default)]
 pub struct CMap {
-    /// Code space ranges: (low, high) of equal length.
-    codespace: Vec<(Vec<u8>, Vec<u8>)>,
-    /// (first code, last code, first CID).
-    cid_ranges: Vec<(u32, u32, u32)>,
-    /// (first code, last code, destination).
-    bf_ranges: Vec<(u32, u32, Dest)>,
+    codespace: CodeSpace,
+    /// Codes to the first CID of their range.
+    cid_ranges: Ranges<u32>,
+    /// Codes to their text.
+    bf_ranges: Ranges<Dest>,
     /// Writing mode 1: vertical.
     pub vertical: bool,
 }
@@ -25,13 +28,6 @@ enum Dest {
     Base(Vec<u16>),
     /// One string per code.
     Array(Vec<Vec<u16>>),
-}
-
-/// Entries kept from one CMap; more is ignored.
-const MAX_ENTRIES: usize = 1 << 20;
-
-fn bytes_to_u32(b: &[u8]) -> u32 {
-    b.iter().take(4).fold(0, |acc, &x| acc << 8 | u32::from(x))
 }
 
 fn utf16_units(bytes: &[u8]) -> Vec<u16> {
@@ -56,13 +52,33 @@ fn units_to_string(units: &[u16]) -> String {
 }
 
 impl CMap {
-    /// Parses a CMap or ToUnicode stream's decoded bytes.
-    pub fn parse(data: &[u8]) -> CMap {
-        let mut cmap = CMap::default();
+    /// Parses a CMap or ToUnicode stream's decoded bytes. What is damaged is
+    /// left out; more than `limits` allow is [`Error::Limit`]:
+    /// [`Limits::max_font_entries`], [`Limits::max_code_space_blocks`] and
+    /// [`Limits::max_code_text`].
+    pub fn parse(data: &[u8], limits: &Limits) -> Result<CMap> {
+        limits.charge(data.len() as u64)?;
+        let mut vertical = false;
+        let mut codespace = Vec::new();
+        let mut cid_ranges = Vec::new();
+        let mut bf_ranges = Vec::new();
+        let text = |bytes: &[u8]| {
+            if bytes.len() as u64 > u64::from(limits.max_code_text) {
+                return Err(Error::Limit(LimitKind::CodeText));
+            }
+            Ok(utf16_units(bytes))
+        };
         let mut lexer = Lexer::new(data);
         let mut operands: Vec<Token<'_>> = Vec::new();
         let mut section: Option<&[u8]> = None;
-        let mut entries = 0usize;
+        let mut entries = 0u32;
+        let mut count = || {
+            entries += 1;
+            if entries > limits.max_font_entries {
+                return Err(Error::Limit(LimitKind::FontEntries));
+            }
+            Ok(())
+        };
         loop {
             let token = match lexer.next_token() {
                 Ok(Token::Eof) | Err(_) => break,
@@ -90,7 +106,7 @@ impl CMap {
                     if let [Token::Name(n), Token::Int(v)] = operands.as_slice()
                         && n.as_bytes() == b"WMode"
                     {
-                        cmap.vertical = *v == 1;
+                        vertical = *v == 1;
                     }
                     operands.clear();
                 }
@@ -99,20 +115,17 @@ impl CMap {
                     let mut items = Vec::new();
                     loop {
                         match lexer.next_token() {
-                            Ok(Token::String(s)) => items.push(utf16_units(&s.bytes)),
+                            Ok(Token::String(s)) => {
+                                count()?;
+                                items.push(text(&s.bytes)?);
+                            }
                             Ok(Token::ArrayEnd | Token::Eof) | Err(_) => break,
                             Ok(_) => {}
                         }
                     }
-                    if let [Token::String(lo), Token::String(hi)] = operands.as_slice()
-                        && entries < MAX_ENTRIES
-                    {
-                        cmap.bf_ranges.push((
-                            bytes_to_u32(&lo.bytes),
-                            bytes_to_u32(&hi.bytes),
-                            Dest::Array(items),
-                        ));
-                        entries += 1;
+                    if let [Token::String(lo), Token::String(hi)] = operands.as_slice() {
+                        count()?;
+                        bf_ranges.push((number(&lo.bytes), number(&hi.bytes), Dest::Array(items)));
                     }
                     operands.clear();
                 }
@@ -131,57 +144,47 @@ impl CMap {
                     if operands.len() < want {
                         continue;
                     }
-                    if entries >= MAX_ENTRIES {
-                        operands.clear();
-                        continue;
-                    }
-                    entries += 1;
+                    count()?;
                     match (section, operands.as_slice()) {
                         (Some(b"begincodespacerange"), [Token::String(lo), Token::String(hi)]) => {
                             if lo.bytes.len() == hi.bytes.len() && (1..=4).contains(&lo.bytes.len())
                             {
-                                cmap.codespace.push((lo.bytes.clone(), hi.bytes.clone()));
+                                codespace.push((lo.bytes.clone(), hi.bytes.clone()));
                             }
                         }
                         (Some(b"begincidchar"), [Token::String(code), Token::Int(cid)]) => {
-                            let c = bytes_to_u32(&code.bytes);
-                            cmap.cid_ranges.push((
-                                c,
-                                c,
-                                (*cid).clamp(0, i64::from(u32::MAX)) as u32,
-                            ));
+                            let c = number(&code.bytes);
+                            cid_ranges.push((c, c, (*cid).clamp(0, i64::from(u32::MAX)) as u32));
                         }
                         (
                             Some(b"begincidrange"),
                             [Token::String(lo), Token::String(hi), Token::Int(cid)],
                         ) => {
-                            cmap.cid_ranges.push((
-                                bytes_to_u32(&lo.bytes),
-                                bytes_to_u32(&hi.bytes),
+                            cid_ranges.push((
+                                number(&lo.bytes),
+                                number(&hi.bytes),
                                 (*cid).clamp(0, i64::from(u32::MAX)) as u32,
                             ));
                         }
                         (Some(b"beginbfchar"), [Token::String(code), Token::String(dst)]) => {
-                            let c = bytes_to_u32(&code.bytes);
-                            cmap.bf_ranges
-                                .push((c, c, Dest::Base(utf16_units(&dst.bytes))));
+                            let c = number(&code.bytes);
+                            bf_ranges.push((c, c, Dest::Base(text(&dst.bytes)?)));
                         }
                         (Some(b"beginbfchar"), [Token::String(code), Token::Name(glyph)]) => {
                             let name = String::from_utf8_lossy(glyph.as_bytes());
                             if let Some(s) = crate::glyphs::glyph_to_unicode(&name, false) {
-                                let c = bytes_to_u32(&code.bytes);
-                                cmap.bf_ranges
-                                    .push((c, c, Dest::Base(s.encode_utf16().collect())));
+                                let c = number(&code.bytes);
+                                bf_ranges.push((c, c, Dest::Base(s.encode_utf16().collect())));
                             }
                         }
                         (
                             Some(b"beginbfrange"),
                             [Token::String(lo), Token::String(hi), Token::String(dst)],
                         ) => {
-                            cmap.bf_ranges.push((
-                                bytes_to_u32(&lo.bytes),
-                                bytes_to_u32(&hi.bytes),
-                                Dest::Base(utf16_units(&dst.bytes)),
+                            bf_ranges.push((
+                                number(&lo.bytes),
+                                number(&hi.bytes),
+                                Dest::Base(text(&dst.bytes)?),
                             ));
                         }
                         _ => {}
@@ -190,8 +193,13 @@ impl CMap {
                 }
             }
         }
-        // Later entries win; searching from the back gives that.
-        cmap
+        // Later entries win, which `Ranges` sees to.
+        Ok(CMap {
+            codespace: CodeSpace::new(&codespace, limits)?,
+            cid_ranges: Ranges::new(cid_ranges),
+            bf_ranges: Ranges::new(bf_ranges),
+            vertical,
+        })
     }
 
     /// The predefined CMap `name` (§9.7.5.2), where this crate can build it
@@ -199,62 +207,45 @@ impl CMap {
     /// ones. Others need their CMap data and ToUnicode for text; they get a
     /// best-effort one- or two-byte code space.
     pub fn predefined(name: &[u8]) -> CMap {
-        let vertical = name.ends_with(b"-V");
-        let two_byte = || vec![(vec![0x00, 0x00], vec![0xff, 0xff])];
-        let mut cmap = CMap {
-            vertical,
-            ..CMap::default()
-        };
+        let two_byte = [(vec![0x00, 0x00], vec![0xff, 0xff])];
+        // Legacy multi-byte encodings (Shift-JIS, EUC, GBK, Big5): ASCII is
+        // one byte, everything else two.
+        let legacy = [
+            (vec![0x00], vec![0x80]),
+            (vec![0x81, 0x00], vec![0xff, 0xff]),
+        ];
         let is_unicode =
             name.windows(4).any(|w| w == b"UCS2") || name.windows(5).any(|w| w == b"UTF16");
-        if name.starts_with(b"Identity-") || is_unicode {
-            cmap.codespace = two_byte();
-            if is_unicode {
-                // The code is Unicode, not a CID: widths fall back to /DW.
-                cmap.bf_ranges.push((0, 0xffff, Dest::Base(vec![0])));
-            } else {
-                cmap.cid_ranges.push((0, 0xffff, 0));
-            }
+        let space: &[_] = if name.starts_with(b"Identity-") || is_unicode {
+            &two_byte
         } else {
-            // Legacy multi-byte encodings (Shift-JIS, EUC, GBK, Big5): ASCII
-            // is one byte, everything else two.
-            cmap.codespace = vec![
-                (vec![0x00], vec![0x80]),
-                (vec![0x81, 0x00], vec![0xff, 0xff]),
-            ];
-            cmap.cid_ranges.push((0, 0xffff, 0));
+            &legacy
+        };
+        // Whatever it is, the numbers are the codes: for a Unicode one the
+        // code is Unicode, not a CID, and widths fall back to /DW.
+        let (cids, texts) = if is_unicode {
+            (Vec::new(), vec![(0, 0xffff, Dest::Base(vec![0]))])
+        } else {
+            (vec![(0, 0xffff, 0)], Vec::new())
+        };
+        CMap {
+            // Runs alone, which no limit counts.
+            codespace: CodeSpace::new(space, &Limits::default()).unwrap_or_default(),
+            cid_ranges: Ranges::new(cids),
+            bf_ranges: Ranges::new(texts),
+            vertical: name.ends_with(b"-V"),
         }
-        cmap
     }
 
     /// Splits `bytes` into codes by the code space; a byte that starts no
     /// valid code is taken alone.
     pub fn codes(&self, bytes: &[u8]) -> Vec<(u32, usize)> {
-        let mut out = Vec::with_capacity(bytes.len());
-        let mut i = 0;
-        let shortest = self
-            .codespace
-            .iter()
-            .map(|(lo, _)| lo.len())
-            .min()
-            .unwrap_or(1);
-        while i < bytes.len() {
-            let rest = bytes.get(i..).unwrap_or_default();
-            let len = (1..=4)
-                .find(|&n| {
-                    rest.len() >= n
-                        && self.codespace.iter().any(|(lo, hi)| {
-                            lo.len() == n
-                                && rest
-                                    .iter()
-                                    .zip(lo.iter().zip(hi))
-                                    .take(n)
-                                    .all(|(b, (l, h))| l <= b && b <= h)
-                        })
-                })
-                .unwrap_or(shortest.min(rest.len()).max(1));
-            out.push((bytes_to_u32(rest.get(..len).unwrap_or_default()), len));
-            i += len;
+        let mut out = Vec::new();
+        let mut rest = bytes;
+        while !rest.is_empty() {
+            let (code, after) = rest.split_at(self.codespace.next(rest).min(rest.len()));
+            out.push((number(code), code.len()));
+            rest = after;
         }
         out
     }
@@ -267,20 +258,14 @@ impl CMap {
     /// The CID for `code`.
     pub fn cid(&self, code: u32) -> Option<u32> {
         self.cid_ranges
-            .iter()
-            .rev()
-            .find(|(lo, hi, _)| *lo <= code && code <= *hi)
-            .map(|(lo, _, start)| start.wrapping_add(code - lo))
+            .get(code)
+            .map(|(first, start)| start.wrapping_add(code - first))
     }
 
     /// The Unicode text for `code`.
     pub fn unicode(&self, code: u32) -> Option<String> {
-        let (lo, _, dest) = self
-            .bf_ranges
-            .iter()
-            .rev()
-            .find(|(lo, hi, _)| *lo <= code && code <= *hi)?;
-        let offset = code - lo;
+        let (first, dest) = self.bf_ranges.get(code)?;
+        let offset = code - first;
         match dest {
             Dest::Base(units) => {
                 let mut units = units.clone();
@@ -307,6 +292,10 @@ impl CMap {
 mod tests {
     use super::*;
 
+    fn parse(data: &[u8]) -> CMap {
+        CMap::parse(data, &Limits::default()).unwrap()
+    }
+
     const TO_UNICODE: &[u8] = b"/CIDInit /ProcSet findresource begin 12 dict begin begincmap\n\
         /CMapName /Adobe-Identity-UCS def /WMode 0 def\n\
         1 begincodespacerange <0000> <FFFF> endcodespacerange\n\
@@ -316,7 +305,7 @@ mod tests {
 
     #[test]
     fn to_unicode() {
-        let c = CMap::parse(TO_UNICODE);
+        let c = parse(TO_UNICODE);
         assert_eq!(c.unicode(0x03).as_deref(), Some(" "));
         assert_eq!(c.unicode(0x24).as_deref(), Some("fi"));
         assert_eq!(c.unicode(0x10).as_deref(), Some("A"));
@@ -330,7 +319,7 @@ mod tests {
 
     #[test]
     fn mixed_width_code_space_and_cids() {
-        let c = CMap::parse(
+        let c = parse(
             b"/WMode 1 def 2 begincodespacerange <00> <80> <8140> <9FFC> endcodespacerange\n\
               1 begincidrange <8140> <817E> 633 endcidrange 1 begincidchar <41> 34 endcidchar",
         );
@@ -361,8 +350,7 @@ mod tests {
 
     #[test]
     fn garbage_does_not_panic() {
-        let c =
-            CMap::parse(b"beginbfrange <00> [ <> endbfrange begincidrange <> <> -5 endcidrange )");
+        let c = parse(b"beginbfrange <00> [ <> endbfrange begincidrange <> <> -5 endcidrange )");
         assert!(c.codes(b"").is_empty());
         let _ = c.unicode(0);
     }

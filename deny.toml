@@ -1,0 +1,41 @@
+# cargo-deny: the supply-chain gate (D60). Run as `cargo deny check`
+# (`tsr deny`). The same rules as otf-fonts, 2D-Engine and otf-pixels, whose
+# crates this one builds on.
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = []
+
+[licenses]
+# The project ships under Apache-2.0.
+version = 2
+confidence-threshold = 0.9
+allow = [
+    "Apache-2.0",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+# Dropbox's Brotli encoder, which only our tests use, to make streams to read.
+# What we publish decodes with otf-compress' own code.
+exceptions = [
+    { crate = "brotli", allow = ["BSD-3-Clause"] },
+    { crate = "alloc-no-stdlib", allow = ["BSD-3-Clause"] },
+]
+
+[bans]
+# Two versions of a crate, the otf ones included, are allowed and warned of.
+multiple-versions = "warn"
+wildcards = "deny"
+# One Fontations generation across the ecosystem: two would put two kinds of
+# font in one program.
+deny = [
+    { name = "read-fonts", deny-multiple-versions = true },
+    { name = "skrifa", deny-multiple-versions = true },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -58,6 +58,9 @@ all work is bounded by `Limits`:
 | `max_xref_sections` | 1024 | `/Prev` chain length |
 | `max_object_size` | 64 MiB | One object's syntax |
 | `max_pages` | 1,000,000 | Pages enumerated |
+| `max_font_entries` | 1,048,576 | Entries of one CMap, or of one `/W` or `/W2` |
+| `max_code_space_blocks` | 256 | A CMap's code space ranges that are not one run of codes |
+| `max_code_text` | 512 bytes | The UTF-16 text a CMap gives one character code |
 | `budget` | none | A `Budget` hook charged per unit of work; return `false` to stop |
 
 A server handling uploads should lower `max_decoded_size` and set a `budget`
@@ -94,8 +97,9 @@ document and reuse it. A host that answers one page per call, and so cannot
 keep an extractor (it borrows the document), keeps a `FontCache` beside its
 `Arc<Document>` instead and builds each extractor with
 `TextExtractor::with_fonts(&doc, fonts.clone())`: clones share one cache,
-so later calls reuse the fonts earlier ones loaded. Fonts are cached by
-object number, so a cache belongs to one document.
+so later calls reuse the fonts earlier ones loaded. Fonts, and the CMaps,
+widths and font programs they share, are cached by object number, so a cache
+belongs to one document.
 
 Each `page(i)` runs that page's content (and its annotation appearances)
 through the interpreter, bounded by `Limits` like everything else; a limit

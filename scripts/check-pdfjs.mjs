@@ -5,7 +5,8 @@
 // word for word; for right-to-left samples, letters and digits in order,
 // as for poppler (D38). Each `NAME.pdf` has a `NAME.txt`: on its first
 // line its direction (`ltr`/`rtl`) and `text` or `render-only`, then the
-// text. pdf.js's text layer reads neither `/ActualText` spans nor
+// text; or `ltr pixels`, then lines `x y r g b` of what the first page shows
+// at 72 dpi, each within 12 of 255. pdf.js's text layer reads neither `/ActualText` spans nor
 // right-to-left order, so complex scripts are render-only: they come out
 // garbled from Chromium and LibreOffice files too (D45).
 //
@@ -63,6 +64,7 @@ for (const file of files) {
     }).promise;
     let text = "";
     let ink = 0;
+    let shown;
     for (let n = 1; n <= doc.numPages; n++) {
       const page = await doc.getPage(n);
       const content = await page.getTextContent();
@@ -74,6 +76,7 @@ for (const file of files) {
       );
       await page.render({ canvas, canvasContext: context, viewport }).promise;
       const pixels = context.getImageData(0, 0, canvas.width, canvas.height).data;
+      shown ??= { pixels, width: canvas.width };
       for (let i = 0; i < pixels.length; i += 4) {
         // Dark, opaque pixels: text and rules, not the paper.
         if (pixels[i + 3] > 200 && pixels[i] + pixels[i + 1] + pixels[i + 2] < 300) ink++;
@@ -84,6 +87,16 @@ for (const file of files) {
         ? letters(text) === letters(expected)
         : words(text) === words(expected);
     if (!same && mode === "text") problems.push(`text differs:\n    got:      ${words(text)}\n    expected: ${words(expected)}`);
+    if (mode === "pixels") {
+      for (const line of expected.split("\n").filter(Boolean)) {
+        const [x, y, ...color] = line.split(" ").map(Number);
+        const at = (y * shown.width + x) * 4;
+        const got = [...shown.pixels.slice(at, at + 3)];
+        if (got.some((v, i) => Math.abs(v - color[i]) > 12)) {
+          problems.push(`at ${x}, ${y}: ${got}, not ${color}`);
+        }
+      }
+    }
     if (ink < 500) problems.push(`almost nothing drawn (${ink} dark pixels)`);
     await doc.loadingTask.destroy();
   } catch (e) {
@@ -95,7 +108,7 @@ for (const file of files) {
     log(`FAIL ${name}`);
     for (const p of problems) log(`  ${p}`);
   } else {
-    log(`ok   ${name}${mode === "render-only" ? " (rendered; text not compared)" : ""}`);
+    log(`ok   ${name}${mode === "text" ? "" : " (rendered; text not compared)"}`);
   }
 }
 log(`${files.length - failed} of ${files.length} read by pdf.js ${pdfjs.version}`);

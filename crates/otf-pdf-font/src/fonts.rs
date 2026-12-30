@@ -7,10 +7,11 @@ use std::sync::{Arc, Mutex};
 use otf_fonts_core::Font as Program;
 use otf_pdf_content::{Font, FontLoader};
 use otf_pdf_doc::Store;
-use otf_pdf_syntax::{Dict, ObjId, Object};
+use otf_pdf_syntax::{Dict, Error, LimitKind, ObjId, Object, Result};
 
 use crate::cmap::CMap;
 use crate::glyphs::{encoding_by_name, glyph_to_unicode, standard_font, standard_width};
+use crate::ranges::Ranges;
 use crate::tables::{
     STANDARD_ENCODING, SYMBOL_ENCODING, WIN_ANSI_ENCODING, ZAPF_DINGBATS_ENCODING,
 };
@@ -27,36 +28,170 @@ fn base_name(dict: &Dict) -> String {
     }
 }
 
-/// The decoded bytes of an embedded font program, if any.
-fn font_file(store: &Store, descriptor: Option<&Dict>) -> Option<(Vec<u8>, &'static [u8])> {
-    let descriptor = descriptor?;
-    for key in [&b"FontFile2"[..], b"FontFile3", b"FontFile"] {
-        if let Some(Object::Stream(s)) = descriptor.get(key).map(|f| store.resolve(f)) {
-            let data = store.decode_stream(&s).ok()?.data;
-            let kind: &'static [u8] = match key {
-                b"FontFile2" => b"TrueType",
-                b"FontFile" => b"Type1",
-                _ => match s.dict.get_name(b"Subtype") {
-                    Some(b"OpenType") => b"OpenType",
-                    _ => b"CFF",
-                },
-            };
-            return Some((data, kind));
-        }
+/// `Ok(None)` for a damaged input the caller does without, and the error
+/// itself when it is a limit: a table left out for its size would pass for
+/// text the file does not have.
+fn unless_limit<T>(result: Result<T>) -> Result<Option<T>> {
+    match result {
+        Ok(v) => Ok(Some(v)),
+        Err(e @ Error::Limit(_)) => Err(e),
+        Err(_) => Ok(None),
     }
-    None
 }
 
-/// An embedded TrueType/OpenType font program, through `otf-fonts`. A
-/// program it cannot load reads as having no cmap.
-fn load_program(data: &[u8]) -> Option<Program> {
-    Program::from_bytes(data.into(), 0).ok()
+/// Follows references from `object`, as [`Store::resolve`] does, without
+/// copying what they lead to: a table may refer to one object many times.
+fn follow(store: &Store, object: &Object) -> Result<Arc<Object>> {
+    let Object::Ref(id) = object else {
+        return Ok(Arc::new(object.clone()));
+    };
+    let mut id = *id;
+    for _ in 0..store.limits().max_depth {
+        let Some(found) = unless_limit(store.get(id))? else {
+            break;
+        };
+        match &*found {
+            Object::Ref(next) => id = *next,
+            _ => return Ok(found),
+        }
+    }
+    Ok(Arc::new(Object::Null))
+}
+
+/// The decoded bytes of the stream `object` is, or `None`.
+fn stream_data(store: &Store, object: &Object) -> Result<Option<Vec<u8>>> {
+    match &*follow(store, object)? {
+        Object::Stream(s) => Ok(unless_limit(store.decode_stream(s))?.map(|d| d.data)),
+        _ => Ok(None),
+    }
+}
+
+/// What has been read from objects, by object: fonts may share them, and
+/// none is read twice.
+#[derive(Debug)]
+struct Memo<T>(Mutex<HashMap<ObjId, Result<T>>>);
+
+impl<T> Default for Memo<T> {
+    fn default() -> Self {
+        Self(Mutex::default())
+    }
+}
+
+impl<T: Clone> Memo<T> {
+    /// What `read` makes of `object`, now or before.
+    fn get(&self, object: &Object, read: impl FnOnce() -> Result<T>) -> Result<T> {
+        let Some(id) = object.as_ref() else {
+            return read();
+        };
+        if let Some(known) = self.0.lock().ok().and_then(|m| m.get(&id).cloned()) {
+            return known;
+        }
+        let found = read();
+        // A budget may be there again next time; other limits stay.
+        if !matches!(found, Err(Error::Limit(LimitKind::Budget)))
+            && let Ok(mut m) = self.0.lock()
+        {
+            m.insert(id, found.clone());
+        }
+        found
+    }
+}
+
+/// The parts of fonts, each read once.
+#[derive(Debug, Default)]
+struct Parts {
+    fonts: Memo<Option<Arc<dyn Font>>>,
+    cmaps: Memo<Option<Arc<CMap>>>,
+    descendants: Memo<Arc<Descendant>>,
+    widths: Memo<Arc<Ranges<f64>>>,
+    vertical_widths: Memo<Arc<Ranges<f64>>>,
+    glyph_maps: Memo<Option<Arc<Vec<u16>>>>,
+    /// Those under `/FontFile2`, `/FontFile3` and `/FontFile`.
+    programs: [Memo<Option<Arc<Embedded>>>; 3],
+}
+
+impl Parts {
+    /// The CMap in the stream `object` is, or `None`.
+    fn cmap(&self, store: &Store, object: &Object) -> Result<Option<Arc<CMap>>> {
+        self.cmaps.get(object, || {
+            stream_data(store, object)?
+                .map(|data| CMap::parse(&data, store.limits()).map(Arc::new))
+                .transpose()
+        })
+    }
+
+    /// What the embedded font program says of its text, if there is one.
+    fn program(&self, store: &Store, descriptor: Option<&Dict>) -> Result<Option<Arc<Embedded>>> {
+        let keys = [&b"FontFile2"[..], b"FontFile3", b"FontFile"];
+        for (key, memo) in keys.into_iter().zip(&self.programs) {
+            let Some(file) = descriptor.and_then(|d| d.get(key)) else {
+                continue;
+            };
+            let found = memo.get(file, || {
+                let stream = follow(store, file)?;
+                let Object::Stream(s) = &*stream else {
+                    return Ok(None);
+                };
+                let data = unless_limit(store.decode_stream(s))?.map(|d| d.data);
+                let data = data.unwrap_or_default();
+                Ok(Some(Arc::new(match key {
+                    b"FontFile" => Embedded {
+                        encoding: crate::type1::builtin_encoding(&data),
+                        ..Embedded::default()
+                    },
+                    b"FontFile3" if s.dict.get_name(b"Subtype") != Some(b"OpenType") => {
+                        Embedded::default()
+                    }
+                    _ => Embedded::new(&data),
+                })))
+            })?;
+            if found.is_some() {
+                return Ok(found);
+            }
+        }
+        Ok(None)
+    }
+}
+
+/// What an embedded font program says of its text.
+#[derive(Debug, Default)]
+struct Embedded {
+    /// Glyph id → Unicode, from its cmap.
+    glyphs: HashMap<u32, char>,
+    /// Code → Unicode, from its cmap, for symbolic fonts without names.
+    codes: HashMap<u32, char>,
+    /// A Type 1 program's own encoding.
+    encoding: Option<Vec<Option<String>>>,
+}
+
+impl Embedded {
+    /// Of a TrueType or OpenType program, through `otf-fonts`. One it cannot
+    /// load reads as having no cmap.
+    fn new(data: &[u8]) -> Self {
+        let Ok(font) = Program::from_bytes(data.into(), 0) else {
+            return Self::default();
+        };
+        let glyphs = reverse_cmap(&font);
+        let map = |code: u32| char::from_u32(code).and_then(|c| font.glyph_id(c));
+        let codes = (0u32..256)
+            .filter_map(|code| {
+                let gid = map(code).or_else(|| map(0xf000 + code))?;
+                let c = *glyphs.get(&gid.0)?;
+                (u32::from(c) != code + 0xf000).then_some((code, c))
+            })
+            .collect();
+        Self {
+            glyphs,
+            codes,
+            encoding: None,
+        }
+    }
 }
 
 /// Glyph id → Unicode from an embedded TrueType/OpenType font's cmap.
-fn reverse_cmap(font: Option<&Program>) -> HashMap<u32, char> {
+fn reverse_cmap(font: &Program) -> HashMap<u32, char> {
     let mut out = HashMap::new();
-    for (ch, gid) in font.into_iter().flat_map(Program::chars) {
+    for (ch, gid) in font.chars() {
         out.entry(gid.0).or_insert(ch);
     }
     out
@@ -68,9 +203,8 @@ struct SimpleFont {
     name: String,
     names: Vec<Option<String>>,
     widths: Vec<f64>,
-    to_unicode: Option<CMap>,
-    /// Code → Unicode from the embedded font's own cmap.
-    program_unicode: HashMap<u32, char>,
+    to_unicode: Option<Arc<CMap>>,
+    program: Option<Arc<Embedded>>,
     dingbats: bool,
     symbolic: bool,
 }
@@ -96,7 +230,7 @@ impl Font for SimpleFont {
         {
             return Some(s);
         }
-        if let Some(c) = self.program_unicode.get(&code) {
+        if let Some(c) = self.program.as_ref().and_then(|p| p.codes.get(&code)) {
             return Some(c.to_string());
         }
         // Nothing better: printable codes read as Latin-1 (what most simple
@@ -115,17 +249,23 @@ impl Font for SimpleFont {
 #[derive(Debug)]
 struct CompositeFont {
     name: String,
-    cmap: CMap,
-    to_unicode: Option<CMap>,
-    /// (first CID, last CID, width), from `/W`.
-    widths: Vec<(u32, u32, f64)>,
+    cmap: Arc<CMap>,
+    to_unicode: Option<Arc<CMap>>,
+    descendant: Arc<Descendant>,
+}
+
+/// A CIDFont: what a composite font says of its CIDs.
+#[derive(Debug)]
+struct Descendant {
+    /// By CID, from `/W`.
+    widths: Arc<Ranges<f64>>,
     default_width: f64,
-    /// (CID, vertical advance), from `/W2`, and `/DW2`'s advance.
-    vertical_widths: Vec<(u32, u32, f64)>,
+    /// Vertical advances by CID, from `/W2`, and `/DW2`'s.
+    vertical_widths: Arc<Ranges<f64>>,
     default_vertical: f64,
     /// CID → Unicode via the embedded font's cmap (for Identity mappings).
-    program_unicode: HashMap<u32, char>,
-    cid_to_gid: Option<Vec<u16>>,
+    program: Option<Arc<Embedded>>,
+    cid_to_gid: Option<Arc<Vec<u16>>>,
     /// CID → Unicode for an Adobe CJK collection (`/CIDSystemInfo`).
     collection: Option<&'static [(u32, u32, u16)]>,
 }
@@ -147,15 +287,9 @@ impl Font for CompositeFont {
     }
 
     fn width(&self, code: u32) -> f64 {
-        let Some(cid) = self.cmap.cid(code) else {
-            return self.default_width / 1000.0;
-        };
-        self.widths
-            .iter()
-            .rev()
-            .find(|(lo, hi, _)| *lo <= cid && cid <= *hi)
-            .map_or(self.default_width, |(_, _, w)| *w)
-            / 1000.0
+        let d = &self.descendant;
+        let given = self.cmap.cid(code).and_then(|cid| d.widths.get(cid));
+        given.map_or(d.default_width, |(_, w)| *w) / 1000.0
     }
 
     fn is_vertical(&self) -> bool {
@@ -164,12 +298,9 @@ impl Font for CompositeFont {
 
     fn vertical_advance(&self, code: u32) -> f64 {
         let cid = self.cmap.cid(code).unwrap_or(code);
-        self.vertical_widths
-            .iter()
-            .rev()
-            .find(|(lo, hi, _)| *lo <= cid && cid <= *hi)
-            .map_or(self.default_vertical, |(_, _, w)| *w)
-            / 1000.0
+        let d = &self.descendant;
+        let given = d.vertical_widths.get(cid);
+        given.map_or(d.default_vertical, |(_, w)| *w) / 1000.0
     }
 
     fn unicode(&self, code: u32) -> Option<String> {
@@ -180,14 +311,19 @@ impl Font for CompositeFont {
             return Some(s);
         }
         let cid = self.cmap.cid(code)?;
-        if let Some(c) = self.collection.and_then(|t| collection_unicode(t, cid)) {
+        if let Some(c) = self
+            .descendant
+            .collection
+            .and_then(|t| collection_unicode(t, cid))
+        {
             return Some(c.to_string());
         }
-        let gid = match &self.cid_to_gid {
+        let gid = match &self.descendant.cid_to_gid {
             Some(map) => u32::from(*map.get(cid as usize)?),
             None => cid,
         };
-        self.program_unicode.get(&gid).map(|c| c.to_string())
+        let program = self.descendant.program.as_ref()?;
+        program.glyphs.get(&gid).map(|c| c.to_string())
     }
 
     fn name(&self) -> &str {
@@ -201,40 +337,55 @@ fn number(o: &Object) -> Option<f64> {
 
 /// Parses `/W` (`c [w1 w2 …]` and `cfirst clast w`) or, with `triple`,
 /// `/W2` (`c [w1y vx vy …]`, `cfirst clast w1y vx vy`), keeping the first
-/// number of each entry.
-fn cid_widths(store: &Store, array: &[Object], triple: bool) -> Vec<(u32, u32, f64)> {
+/// number of each entry. More entries than [`Limits::max_font_entries`]
+/// (each number, and each range) is an error.
+///
+/// [`Limits::max_font_entries`]: otf_pdf_syntax::Limits::max_font_entries
+fn cid_widths(store: &Store, table: Option<&Object>, triple: bool) -> Result<Ranges<f64>> {
     let step = if triple { 3 } else { 1 };
     let mut out = Vec::new();
+    let Some(table) = table else {
+        return Ok(Ranges::default());
+    };
+    let table = follow(store, table)?;
+    let array = table.as_array().unwrap_or_default();
+    let mut entries = 0u64;
+    let mut count = |more: usize| {
+        entries += more as u64;
+        if entries > u64::from(store.limits().max_font_entries) {
+            return Err(Error::Limit(LimitKind::FontEntries));
+        }
+        Ok(())
+    };
     let mut i = 0;
-    while i < array.len() && out.len() < 1 << 20 {
-        let Some(first) = array.get(i).and_then(Object::as_int) else {
+    while let Some(first) = array.get(i).and_then(Object::as_int) {
+        let first = first.clamp(0, i64::from(u32::MAX)) as u32;
+        let Some(second) = array.get(i + 1) else {
             break;
         };
-        let first = first.clamp(0, i64::from(u32::MAX)) as u32;
-        match array.get(i + 1).map(|o| store.resolve(o)) {
-            Some(Object::Array(ws)) => {
-                for (k, chunk) in ws.chunks(step).enumerate() {
-                    if let Some(w) = chunk.first().and_then(number) {
-                        let cid = first.saturating_add(k as u32);
-                        out.push((cid, cid, w));
-                    }
+        let second = follow(store, second)?;
+        if let Object::Array(ws) = &*second {
+            count(ws.len().div_ceil(step).max(1))?;
+            for (k, chunk) in ws.chunks(step).enumerate() {
+                if let Some(w) = chunk.first().and_then(number) {
+                    let cid = first.saturating_add(k as u32);
+                    out.push((cid, cid, w));
                 }
-                i += 2;
             }
-            Some(last) => {
-                let last = last.as_int().unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32;
-                if let Some(w) = array.get(i + 2).and_then(number) {
-                    out.push((first, last, w));
-                }
-                i += 2 + step;
+            i += 2;
+        } else {
+            count(1)?;
+            let last = second.as_int().unwrap_or(0).clamp(0, i64::from(u32::MAX)) as u32;
+            if let Some(w) = array.get(i + 2).and_then(number) {
+                out.push((first, last, w));
             }
-            None => break,
+            i += 2 + step;
         }
     }
-    out
+    Ok(Ranges::new(out))
 }
 
-fn load_simple(store: &Store, dict: &Dict) -> SimpleFont {
+fn load_simple(store: &Store, dict: &Dict, parts: &Parts) -> Result<SimpleFont> {
     let name = base_name(dict);
     let subtype = dict.get_name(b"Subtype").unwrap_or_default();
     let descriptor = dict
@@ -247,7 +398,7 @@ fn load_simple(store: &Store, dict: &Dict) -> SimpleFont {
     let standard = standard_font(&name);
     let symbol_like = matches!(standard, Some("Symbol" | "ZapfDingbats"));
     let symbolic = (flags & 4 != 0 && flags & 32 == 0) || symbol_like;
-    let program = font_file(store, descriptor.as_ref());
+    let program = parts.program(store, descriptor.as_ref())?;
 
     // Base encoding: named, built into the program, or the default.
     let encoding = dict.get(b"Encoding").map(|e| store.resolve(e));
@@ -256,10 +407,7 @@ fn load_simple(store: &Store, dict: &Dict) -> SimpleFont {
         Some(Object::Dict(d)) => d.get_name(b"BaseEncoding").and_then(encoding_by_name),
         _ => None,
     };
-    let builtin = match &program {
-        Some((data, b"Type1")) => crate::type1::builtin_encoding(data),
-        _ => None,
-    };
+    let builtin = program.as_ref().and_then(|p| p.encoding.as_ref());
     let mut names: Vec<Option<String>> = vec![None; 256];
     let fallback: &[&str; 256] = match standard {
         Some("Symbol") => &SYMBOL_ENCODING,
@@ -269,7 +417,6 @@ fn load_simple(store: &Store, dict: &Dict) -> SimpleFont {
     };
     for (code, slot) in names.iter_mut().enumerate() {
         let from_builtin = builtin
-            .as_ref()
             .filter(|_| named_base.is_none())
             .and_then(|b| b.get(code).cloned().flatten());
         let base = named_base.unwrap_or(fallback);
@@ -323,10 +470,8 @@ fn load_simple(store: &Store, dict: &Dict) -> SimpleFont {
     let mut widths = vec![missing * font_matrix_scale; 256];
     match declared.as_ref().and_then(Object::as_array) {
         Some(ws) => {
-            for (i, w) in ws.iter().enumerate() {
-                if let (Some(slot), Some(w)) =
-                    (widths.get_mut(first + i), number(&store.resolve(w)))
-                {
+            for (slot, w) in widths.iter_mut().skip(first).zip(ws) {
+                if let Some(w) = number(&*follow(store, w)?) {
                     *slot = w * font_matrix_scale;
                 }
             }
@@ -347,112 +492,78 @@ fn load_simple(store: &Store, dict: &Dict) -> SimpleFont {
         }
     }
 
-    // The embedded TrueType's own cmap, for symbolic fonts without names.
-    let program_unicode = match &program {
-        Some((data, b"TrueType" | b"OpenType")) => {
-            let font = load_program(data);
-            let by_gid = reverse_cmap(font.as_ref());
-            let mut out = HashMap::new();
-            if let Some(font) = &font {
-                let map = |code: u32| char::from_u32(code).and_then(|c| font.glyph_id(c));
-                for code in 0u32..256 {
-                    let gid = map(code).or_else(|| map(0xf000 + code));
-                    if let Some(c) = gid.and_then(|g| by_gid.get(&g.0))
-                        && u32::from(*c) != code + 0xf000
-                    {
-                        out.insert(code, *c);
-                    }
-                }
-            }
-            out
-        }
-        _ => HashMap::new(),
-    };
-
-    SimpleFont {
+    Ok(SimpleFont {
         dingbats: standard == Some("ZapfDingbats"),
         name,
         names,
         widths,
-        to_unicode: to_unicode(store, dict),
-        program_unicode,
+        to_unicode: to_unicode(store, dict, parts)?,
+        program,
         symbolic,
-    }
+    })
 }
 
-fn to_unicode(store: &Store, dict: &Dict) -> Option<CMap> {
-    match dict.get(b"ToUnicode").map(|t| store.resolve(t)) {
-        Some(Object::Stream(s)) => {
-            let cmap = CMap::parse(&store.decode_stream(&s).ok()?.data);
-            cmap.has_unicode().then_some(cmap)
-        }
-        // `/Identity-H` as a ToUnicode name: codes are UTF-16.
-        Some(Object::Name(n)) if n.as_bytes().starts_with(b"Identity") => {
-            Some(CMap::predefined(b"UniGB-UCS2-H"))
-        }
-        _ => None,
-    }
-}
-
-fn load_composite(store: &Store, dict: &Dict) -> CompositeFont {
-    let cmap = match dict.get(b"Encoding").map(|e| store.resolve(e)) {
-        Some(Object::Name(n)) => CMap::predefined(n.as_bytes()),
-        Some(Object::Stream(s)) => {
-            let parsed = store
-                .decode_stream(&s)
-                .map(|d| CMap::parse(&d.data))
-                .unwrap_or_default();
-            if parsed.has_codespace() {
-                parsed
-            } else {
-                CMap::predefined(b"Identity-H")
-            }
-        }
-        _ => CMap::predefined(b"Identity-H"),
+fn to_unicode(store: &Store, dict: &Dict, parts: &Parts) -> Result<Option<Arc<CMap>>> {
+    let Some(given) = dict.get(b"ToUnicode") else {
+        return Ok(None);
     };
-    let descendant = dict
-        .get(b"DescendantFonts")
-        .map(|d| store.resolve(d))
-        .and_then(|d| d.as_array().and_then(|a| a.first().cloned()))
-        .and_then(|d| store.resolve_dict(&d))
-        .unwrap_or_default();
+    match &*follow(store, given)? {
+        Object::Stream(_) => Ok(parts.cmap(store, given)?.filter(|c| c.has_unicode())),
+        // `/Identity-H` as a ToUnicode name: codes are UTF-16.
+        Object::Name(n) if n.as_bytes().starts_with(b"Identity") => {
+            Ok(Some(Arc::new(CMap::predefined(b"UniGB-UCS2-H"))))
+        }
+        _ => Ok(None),
+    }
+}
+
+fn load_composite(store: &Store, dict: &Dict, parts: &Parts) -> Result<CompositeFont> {
+    let encoding = dict.get(b"Encoding").unwrap_or(&Object::Null);
+    let cmap = match &*follow(store, encoding)? {
+        Object::Name(n) => Some(Arc::new(CMap::predefined(n.as_bytes()))),
+        Object::Stream(_) => parts.cmap(store, encoding)?.filter(|c| c.has_codespace()),
+        _ => None,
+    };
+    let descendants = follow(store, dict.get(b"DescendantFonts").unwrap_or(&Object::Null))?;
+    let descendant = descendants.as_array().and_then(<[Object]>::first);
+    let descendant = descendant.unwrap_or(&Object::Null);
+    Ok(CompositeFont {
+        name: base_name(dict),
+        cmap: cmap.unwrap_or_else(|| Arc::new(CMap::predefined(b"Identity-H"))),
+        to_unicode: to_unicode(store, dict, parts)?,
+        descendant: parts.descendants.get(descendant, || {
+            load_descendant(store, descendant, parts).map(Arc::new)
+        })?,
+    })
+}
+
+fn load_descendant(store: &Store, font: &Object, parts: &Parts) -> Result<Descendant> {
+    let font = follow(store, font)?;
+    let none = Dict::new();
+    let descendant = font.as_dict().unwrap_or(&none);
     let descriptor = descendant
         .get(b"FontDescriptor")
         .and_then(|d| store.resolve_dict(d));
-    let widths = descendant
-        .get(b"W")
-        .map(|w| store.resolve(w))
-        .and_then(|w| w.as_array().map(|a| cid_widths(store, a, false)))
-        .unwrap_or_default();
-    let vertical_widths = descendant
-        .get(b"W2")
-        .map(|w| store.resolve(w))
-        .and_then(|w| w.as_array().map(|a| cid_widths(store, a, true)))
-        .unwrap_or_default();
+    let table = |key: &[u8], memo: &Memo<Arc<Ranges<f64>>>, triple| {
+        let given = descendant.get(key);
+        memo.get(given.unwrap_or(&Object::Null), || {
+            cid_widths(store, given, triple).map(Arc::new)
+        })
+    };
     let default_vertical = descendant
         .get_array(b"DW2")
         .and_then(|a| a.get(1))
         .and_then(number)
         .unwrap_or(-1000.0);
-    let cid_to_gid = match descendant.get(b"CIDToGIDMap").map(|m| store.resolve(m)) {
-        Some(Object::Stream(s)) => store.decode_stream(&s).ok().map(|d| {
-            d.data
-                .as_chunks::<2>()
-                .0
-                .iter()
-                .map(|c| {
-                    u16::from_be_bytes([
-                        c.first().copied().unwrap_or(0),
-                        c.get(1).copied().unwrap_or(0),
-                    ])
-                })
-                .collect()
-        }),
-        _ => None,
-    };
-    let program_unicode = match font_file(store, descriptor.as_ref()) {
-        Some((data, b"TrueType" | b"OpenType")) => reverse_cmap(load_program(&data).as_ref()),
-        _ => HashMap::new(),
+    let cid_to_gid = match descendant.get(b"CIDToGIDMap") {
+        Some(map) => parts.glyph_maps.get(map, || {
+            let data = stream_data(store, map)?;
+            Ok(data.map(|d| {
+                let pairs = d.as_chunks::<2>().0;
+                Arc::new(pairs.iter().map(|c| u16::from_be_bytes(*c)).collect())
+            }))
+        })?,
+        None => None,
     };
     let collection = descendant
         .get(b"CIDSystemInfo")
@@ -470,39 +581,43 @@ fn load_composite(store: &Store, dict: &Dict) -> CompositeFont {
             b"Korea1" | b"KR" => Some(crate::cid_tables::KOREA1),
             _ => None,
         });
-    CompositeFont {
+    Ok(Descendant {
         collection,
-        name: base_name(dict),
-        cmap,
-        to_unicode: to_unicode(store, dict),
-        widths,
+        widths: table(b"W", &parts.widths, false)?,
         default_width: descendant.get(b"DW").and_then(number).unwrap_or(1000.0),
-        vertical_widths,
+        vertical_widths: table(b"W2", &parts.vertical_widths, true)?,
         default_vertical,
-        program_unicode,
+        program: parts.program(store, descriptor.as_ref())?,
         cid_to_gid,
-    }
+    })
 }
 
-/// Loads a font from its dictionary.
-pub fn load_font(store: &Store, dict: &Dict) -> Arc<dyn Font> {
-    match dict.get_name(b"Subtype") {
-        Some(b"Type0") => Arc::new(load_composite(store, dict)),
-        _ => Arc::new(load_simple(store, dict)),
-    }
+/// Loads a font from its dictionary. What is damaged is done without; what
+/// goes over a limit is [`Error::Limit`]. A [`FontCache`] is for more than
+/// one font: it reads what they share once.
+pub fn load_font(store: &Store, dict: &Dict) -> Result<Arc<dyn Font>> {
+    load(store, dict, &Parts::default())
+}
+
+fn load(store: &Store, dict: &Dict, parts: &Parts) -> Result<Arc<dyn Font>> {
+    Ok(match dict.get_name(b"Subtype") {
+        Some(b"Type0") => Arc::new(load_composite(store, dict, parts)?),
+        _ => Arc::new(load_simple(store, dict, parts)?),
+    })
 }
 
 /// A [`FontLoader`] that caches fonts by object id, so a font used on many
-/// pages is loaded once.
+/// pages is loaded once. So are CMaps, width tables and font programs that
+/// several fonts share, and a limit one of them goes over.
 ///
 /// Cloning is cheap and shares the cache: a host that holds a document
 /// keeps one `FontCache` beside it and hands a clone to each extractor, so
 /// separate calls reuse the fonts already loaded. Fonts are keyed by object
 /// number, so a cache belongs to one document; start a new one for another
-/// document, or after editing a font object in place.
+/// document, or after editing a font, or anything it refers to, in place.
 #[derive(Debug, Default, Clone)]
 pub struct FontCache {
-    fonts: Arc<Mutex<HashMap<ObjId, Arc<dyn Font>>>>,
+    parts: Arc<Parts>,
 }
 
 impl FontCache {
@@ -513,7 +628,10 @@ impl FontCache {
 
     /// How many fonts are cached.
     pub fn len(&self) -> usize {
-        self.fonts.lock().map_or(0, |m| m.len())
+        let fonts = self.parts.fonts.0.lock();
+        fonts.map_or(0, |m| {
+            m.values().filter(|f| matches!(f, Ok(Some(_)))).count()
+        })
     }
 
     /// Whether no font is cached yet.
@@ -523,19 +641,12 @@ impl FontCache {
 }
 
 impl FontLoader for FontCache {
-    fn load(&self, store: &Store, font: &Object) -> Option<Arc<dyn Font>> {
-        let id = font.as_ref();
-        if let Some(id) = id
-            && let Some(f) = self.fonts.lock().ok().and_then(|m| m.get(&id).cloned())
-        {
-            return Some(f);
-        }
-        let dict = store.resolve_dict(font)?;
-        let loaded = load_font(store, &dict);
-        if let (Some(id), Ok(mut m)) = (id, self.fonts.lock()) {
-            m.insert(id, Arc::clone(&loaded));
-        }
-        Some(loaded)
+    fn load(&self, store: &Store, font: &Object) -> Result<Option<Arc<dyn Font>>> {
+        self.parts.fonts.get(font, || {
+            let found = follow(store, font)?;
+            let dict = found.as_dict().or(found.as_stream().map(|s| &s.dict));
+            dict.map(|d| load(store, d, &self.parts)).transpose()
+        })
     }
 }
 
@@ -569,22 +680,22 @@ mod tests {
         let font = Object::Ref(ObjId::new(3, 0));
         let cache = FontCache::new();
         assert!(cache.is_empty());
-        let first = cache.load(doc.store(), &font).unwrap();
+        let first = cache.load(doc.store(), &font).unwrap().unwrap();
         let shared = cache.clone();
         assert_eq!(shared.len(), 1);
         // The clone serves the font the original loaded, not a new load.
-        let again = shared.load(doc.store(), &font).unwrap();
+        let again = shared.load(doc.store(), &font).unwrap().unwrap();
         assert!(Arc::ptr_eq(&first, &again));
         // A fresh cache shares nothing.
         let fresh = FontCache::new();
         assert!(fresh.is_empty());
         assert!(!Arc::ptr_eq(
             &first,
-            &fresh.load(doc.store(), &font).unwrap()
+            &fresh.load(doc.store(), &font).unwrap().unwrap()
         ));
         // Direct (unreferenced) fonts have no id to cache under.
         let direct = Object::Dict(doc.store().resolve_dict(&font).unwrap());
-        assert!(shared.load(doc.store(), &direct).is_some());
+        assert!(shared.load(doc.store(), &direct).unwrap().is_some());
         assert_eq!(cache.len(), 1);
     }
 }

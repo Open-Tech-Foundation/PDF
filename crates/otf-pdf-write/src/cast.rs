@@ -22,6 +22,7 @@ use otf_2d_engine_scene::{
 };
 
 use crate::fonts::Fonts;
+use crate::gradient::CONIC;
 use crate::images::ImageEntry;
 use crate::resources::MaskImage;
 use crate::{Error, Result};
@@ -404,6 +405,7 @@ impl Recorder<'_, '_> {
                     glyphs: &glyphs,
                     options,
                     text: None::<SourceText<'_>>,
+                    letter_spacing: None,
                     draw: DrawOptions::default(),
                     mode: run.mode(),
                     stroke: stroke.as_ref().map(|(style, paint)| (style, paint)),
@@ -562,6 +564,7 @@ impl Recorder<'_, '_> {
                 stops: self.stops(from, stops)?,
                 extend,
             },
+            Paint::ConicGradient { .. } => return Err(Error::Unsupported(CONIC)),
             Paint::Image {
                 image,
                 sampling,

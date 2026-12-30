@@ -43,6 +43,17 @@ pub struct Limits {
     pub max_object_size: u64,
     /// Maximum number of pages enumerated.
     pub max_pages: u32,
+    /// Entries read from one table of a font: the ranges, characters and
+    /// array items of a CMap, or the widths of a CIDFont's `/W` or `/W2`. A
+    /// font has at most 65,536 glyphs, and real tables no more entries.
+    pub max_font_entries: u32,
+    /// Ranges of a CMap's code space that are not one run of codes, as
+    /// `<8140> <9FFC>` is not: every one costs time for every character
+    /// shown. Real CMaps have fewer than ten. Runs are not counted.
+    pub max_code_space_blocks: u32,
+    /// Longest text a CMap may give one character code, in bytes of UTF-16.
+    /// ISO 32000-2, 9.10.3 allows 512.
+    pub max_code_text: u32,
     /// Optional CPU budget hook.
     pub budget: Option<Arc<dyn Budget>>,
 }
@@ -58,6 +69,9 @@ impl Default for Limits {
             max_xref_sections: 1024,
             max_object_size: 64 << 20,
             max_pages: 1_000_000,
+            max_font_entries: 1 << 20,
+            max_code_space_blocks: 256,
+            max_code_text: 512,
             budget: None,
         }
     }
@@ -74,6 +88,9 @@ impl fmt::Debug for Limits {
             .field("max_xref_sections", &self.max_xref_sections)
             .field("max_object_size", &self.max_object_size)
             .field("max_pages", &self.max_pages)
+            .field("max_font_entries", &self.max_font_entries)
+            .field("max_code_space_blocks", &self.max_code_space_blocks)
+            .field("max_code_text", &self.max_code_text)
             .field("budget", &self.budget.is_some())
             .finish()
     }
@@ -106,6 +123,12 @@ pub enum LimitKind {
     ObjectSize,
     /// [`Limits::max_pages`].
     Pages,
+    /// [`Limits::max_font_entries`].
+    FontEntries,
+    /// [`Limits::max_code_space_blocks`].
+    CodeSpaceBlocks,
+    /// [`Limits::max_code_text`].
+    CodeText,
     /// The [`Budget`] hook refused more work.
     Budget,
 }
@@ -120,6 +143,9 @@ impl fmt::Display for LimitKind {
             Self::XrefSections => "xref section count",
             Self::ObjectSize => "object size",
             Self::Pages => "page count",
+            Self::FontEntries => "font table entries",
+            Self::CodeSpaceBlocks => "code space blocks",
+            Self::CodeText => "text of one character code",
             Self::Budget => "CPU budget",
         })
     }

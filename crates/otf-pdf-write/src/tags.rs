@@ -14,6 +14,7 @@ use otf_pdf_doc::{StructureElement, StructureNode, TableScope, is_language_tag};
 use otf_pdf_syntax::{Dict, Name, ObjId, Object};
 
 use crate::content::Content;
+use crate::layers::{LAYER_ROLE, Layers};
 use crate::{Error, Result};
 
 /// The standard structure types of PDF 1.7 (ISO 32000-1 §14.8.4).
@@ -169,6 +170,8 @@ enum Kind<'a> {
     Element(&'a str),
     /// Not content: `Artifact`.
     Artifact,
+    /// A layer (D63): no structure either, but content to write.
+    Layer,
     /// An ID alone, which is SVG's: no structure.
     Transparent,
 }
@@ -176,6 +179,7 @@ enum Kind<'a> {
 fn kind<'a>(role: Option<&'a str>, alt: Option<&str>, lang: Option<&str>) -> Kind<'a> {
     match role {
         Some("Artifact") => Kind::Artifact,
+        Some(LAYER_ROLE) => Kind::Layer,
         // An empty role is none.
         Some(role) if !role.is_empty() => Kind::Element(role),
         _ if alt.is_some() || lang.is_some() => Kind::Element("Span"),
@@ -188,7 +192,7 @@ pub(crate) fn is_tagged(resolved: &ResolvedScene<'_>) -> bool {
     resolved.items().any(|item| match item {
         DrawItem::BeginTag {
             role, alt, lang, ..
-        } => !matches!(kind(role, alt, lang), Kind::Transparent),
+        } => !matches!(kind(role, alt, lang), Kind::Transparent | Kind::Layer),
         _ => false,
     })
 }
@@ -251,6 +255,9 @@ pub(crate) struct Marks {
     /// What the document's profiles want noted, and what was.
     wants: Wants,
     pub notes: Vec<(String, Note)>,
+    layers: Layers,
+    /// For each open tag, whether it is a layer.
+    in_layer: Vec<bool>,
 }
 
 /// Something drawn that a profile may not allow.
@@ -264,6 +271,10 @@ pub(crate) enum Note {
     PrivateUse,
     /// A colour in `DeviceCMYK`.
     Cmyk,
+    /// An image in an ICC profile of a version the profile's PDF lacks.
+    NewerIcc,
+    /// An annotation without contents.
+    Undescribed,
     /// Transparency, and what brings it.
     Transparency(&'static str),
 }
@@ -278,6 +289,11 @@ impl Note {
                 "uses CMYK, or a spot colour with a CMYK alternate; \
                  the output intent is sRGB"
             }
+            Note::NewerIcc => {
+                "has an image in an ICC profile of a later version than \
+                 the PDF/A part allows; convert it to sRGB"
+            }
+            Note::Undescribed => "has no contents to say what it is",
             Note::Transparency(feature) => feature,
         }
     }
@@ -293,17 +309,25 @@ pub(crate) struct Wants {
     pub notdef: bool,
     pub private_use: bool,
     pub cmyk: bool,
+    /// The newest major version of ICC profile allowed, if there is one.
+    pub newest_icc: Option<u8>,
     pub transparency: bool,
 }
 
 impl Marks {
-    pub fn new(active: bool, wants: Wants, page: usize) -> Marks {
+    pub fn new(active: bool, wants: Wants, page: usize, layers: Layers) -> Marks {
         Marks {
             active,
             wants,
             page,
+            layers,
             ..Marks::default()
         }
+    }
+
+    /// Whether an ICC profile of major version `version` is too new.
+    pub fn too_new(&self, version: u8) -> bool {
+        self.wants.newest_icc.is_some_and(|newest| version > newest)
     }
 
     /// Whether every glyph must have its text.
@@ -318,6 +342,9 @@ impl Marks {
             Note::Notdef => self.wants.notdef,
             Note::PrivateUse => self.wants.private_use,
             Note::Cmyk => self.wants.cmyk,
+            Note::NewerIcc => self.wants.newest_icc.is_some(),
+            // The writer's own to note.
+            Note::Undescribed => false,
             Note::Transparency(_) => self.wants.transparency,
         };
         if !wanted {
@@ -351,6 +378,11 @@ impl Marks {
         self.open = open;
     }
 
+    /// Whether the document has layers to put content in.
+    pub fn has_layers(&self) -> bool {
+        !self.layers.is_empty()
+    }
+
     /// Whether content is being marked.
     pub fn is_active(&self) -> bool {
         self.active
@@ -363,6 +395,7 @@ impl Marks {
             self.close(content);
             self.stack.push(Open::Artifact);
         }
+        self.in_layer.push(false);
     }
 
     /// Numbers a new stream of the page. One that is not marked has none.
@@ -382,13 +415,22 @@ impl Marks {
         alt: Option<&str>,
         lang: Option<&str>,
     ) {
+        self.close(content);
+        // Layers are marked whether the structure is or not.
+        let layer = matches!(kind(role, alt, lang), Kind::Layer)
+            .then(|| self.layers.resource(id.unwrap_or_default()))
+            .flatten();
+        self.in_layer.push(layer.is_some());
+        if let Some(name) = layer {
+            let names = [LAYER_ROLE, name.as_str()];
+            content.op(b"BDC", names.map(|n| Object::Name(Name::from(n))).to_vec());
+        }
         if !self.active {
             return;
         }
-        self.close(content);
         let in_artifact = self.stack.iter().any(|o| matches!(o, Open::Artifact));
         let open = match kind(role, alt, lang) {
-            Kind::Transparent => Open::Transparent,
+            Kind::Transparent | Kind::Layer => Open::Transparent,
             _ if in_artifact => Open::Artifact,
             Kind::Artifact => Open::Artifact,
             Kind::Element(role) => {
@@ -409,10 +451,13 @@ impl Marks {
     }
 
     pub fn end(&mut self, content: &mut Content) {
+        self.close(content);
+        if self.in_layer.pop() == Some(true) {
+            content.op(b"EMC", Vec::new());
+        }
         if !self.active {
             return;
         }
-        self.close(content);
         if let Some(Open::Element { .. }) = self.stack.pop() {
             self.events.push(TagEvent::Close);
         }
@@ -497,6 +542,8 @@ pub(crate) enum Kid {
     Text(String),
     /// A link annotation: an index into the writer's links.
     Link(usize),
+    /// Another annotation: an index into the writer's.
+    Annotation(usize),
 }
 
 /// An element of the document.
@@ -567,7 +614,7 @@ impl Tags {
         self.elements.iter().any(|e| {
             e.kids
                 .iter()
-                .any(|k| matches!(k, Kid::Content { .. } | Kid::Link(_)))
+                .any(|k| matches!(k, Kid::Content { .. } | Kid::Link(_) | Kid::Annotation(_)))
         })
     }
 
@@ -594,7 +641,7 @@ impl Tags {
                     let (depth, artifact) = stack.last().copied().unwrap_or_default();
                     let role = match kind(role, alt, lang) {
                         Kind::Element(role) if !artifact => role,
-                        Kind::Transparent => {
+                        Kind::Transparent | Kind::Layer => {
                             stack.push((depth, artifact));
                             continue;
                         }
@@ -746,6 +793,16 @@ impl Tags {
         Ok(())
     }
 
+    /// Puts annotation `annotation` in an element of its own at the end of
+    /// the document: an `Annot`, or a `Span` where PDF 1.4 has none.
+    pub fn add_annotation(&mut self, annotation: usize, page: usize, pdf14: bool) {
+        let role = if pdf14 { "Span" } else { "Annot" };
+        let element = self.add(ROOT, page, role.into(), None);
+        if let Some(e) = self.elements.get_mut(element) {
+            e.kids.push(Kid::Annotation(annotation));
+        }
+    }
+
     /// Gives elements the attributes set for their IDs.
     pub fn apply_attributes(&mut self) -> Result<()> {
         for (id, attributes) in std::mem::take(&mut self.attributes) {
@@ -802,14 +859,15 @@ impl Tags {
     }
 
     /// The structure tree, with `pages`, `forms` (writer stream → form) and
-    /// `links` as objects.
+    /// `links` and `annotations` as objects, with their pages.
     pub fn tree(
         &self,
         pages: &[ObjId],
         forms: &HashMap<usize, ObjId>,
         links: &[(usize, ObjId)],
+        annotations: &[(usize, ObjId)],
     ) -> StructureElement {
-        self.build(ROOT, pages, forms, links)
+        self.build(ROOT, pages, forms, links, annotations)
     }
 
     fn build(
@@ -818,6 +876,7 @@ impl Tags {
         pages: &[ObjId],
         forms: &HashMap<usize, ObjId>,
         links: &[(usize, ObjId)],
+        annotations: &[(usize, ObjId)],
     ) -> StructureElement {
         let Some(e) = self.elements.get(element) else {
             return StructureElement::default();
@@ -828,7 +887,7 @@ impl Tags {
             .filter_map(|kid| {
                 Some(match kid {
                     Kid::Element(index) => {
-                        StructureNode::Element(self.build(*index, pages, forms, links))
+                        StructureNode::Element(self.build(*index, pages, forms, links, annotations))
                     }
                     Kid::Content { page, stream, mcid } => StructureNode::Content {
                         page: pages.get(*page).copied(),
@@ -837,6 +896,13 @@ impl Tags {
                     },
                     Kid::Link(link) => {
                         let (page, object) = *links.get(*link)?;
+                        StructureNode::Object {
+                            page: pages.get(page).copied(),
+                            object,
+                        }
+                    }
+                    Kid::Annotation(annotation) => {
+                        let (page, object) = *annotations.get(*annotation)?;
                         StructureNode::Object {
                             page: pages.get(page).copied(),
                             object,

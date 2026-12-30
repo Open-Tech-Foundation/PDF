@@ -118,6 +118,18 @@ jobs:
       # The runner's own container engine runs veraPDF's pinned image.
       - run: tsr verapdf
 
+  deny:
+    name: cargo deny
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - uses: ./.github/actions/setup-tsr
+      - run: tsr deny
+
   fuzz:
     name: fuzz
     runs-on: ubuntu-latest

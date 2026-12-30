@@ -17,6 +17,7 @@ use otf_pdf_doc::{Document, SanitizeOptions, SanitizeReport, Store};
 use otf_pdf_syntax::{Dict, ObjId, Object, Result, Stream};
 
 use crate::device::{Font, FontLoader};
+use crate::fonts::NamedFonts;
 use crate::interp::page_content;
 use crate::ops::{Operation, parse_content};
 use crate::write::write_content;
@@ -188,6 +189,7 @@ impl Cleaner<'_> {
         let mut out = Vec::with_capacity(ops.len());
         let mut changed = false;
         let mut text = TextState::default();
+        let mut named = NamedFonts::default();
         let mut saved: Vec<TextState> = Vec::new();
         // One entry per open marked-content section: whether it is hidden.
         let mut marked: Vec<bool> = Vec::new();
@@ -218,11 +220,8 @@ impl Cleaner<'_> {
                         text.size = size;
                     }
                     if let Some(Object::Name(name)) = o.operands.first() {
-                        text.font = resources
-                            .get(b"Font")
-                            .and_then(|f| self.store.resolve_dict(f))
-                            .and_then(|fonts| fonts.get(name.as_bytes()).cloned())
-                            .and_then(|font| self.fonts.load(self.store, &font));
+                        text.font =
+                            named.get(name.as_bytes(), resources, self.store, self.fonts)?;
                     }
                 }
                 _ => {}
@@ -717,9 +716,9 @@ mod tests {
     struct Loader;
 
     impl FontLoader for Loader {
-        fn load(&self, _: &Store, font: &Object) -> Option<Arc<dyn Font>> {
+        fn load(&self, _: &Store, font: &Object) -> Result<Option<Arc<dyn Font>>> {
             let vertical = store_free_name(font) == Some(b"V".to_vec());
-            Some(Arc::new(Fixed(vertical)))
+            Ok(Some(Arc::new(Fixed(vertical))))
         }
     }
 

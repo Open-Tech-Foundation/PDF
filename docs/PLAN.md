@@ -48,7 +48,7 @@ otf-pdf/
     otf-pdf-sign      CMS, PAdES sign/verify, DSS, timestamps, revocation, MDP
     otf-pdf-write     high-level drawing/generation API, shaping, subsetting
     otf-pdf-conform   PDF/A and PDF/UA validation and output profiles, tagged PDF
-    otf-pdf-render    raster/SVG Devices, image decoders (JBIG2, JPX, CCITT)
+    otf-pdf-render    page → 2D-Engine scene (D59); no rasterizer, codecs in otf-pixels
     otf-pdf           facade re-exporting a stable public API
     otf-pdf-cli       dev/test CLI (dump, extract, merge, sign, verify, validate)
   corpus/             test PDFs (git-lfs or fetched by script)
@@ -220,12 +220,11 @@ Drawing is described by 2D-Engine scenes; this project writes the PDF (D35). It 
 - **Accept:** results match veraPDF on its corpus for each supported profile.
 
 ### Phase 8: Render (`render`)
-- Raster Device, drawing into `otf-pixels` buffers:
-  - anti-aliased paths, all blend modes, soft masks, knockout and isolated groups
-  - shading types 1–7, patterns, colour spaces
-- SVG Device.
-- Image decoders: JBIG2 (generic, symbol and halftone regions), JPX/JPEG 2000, CCITT G3/G4. These go in `otf-pdf-render` unless they can move into `otf-pixels`; record the choice in `DECISIONS.md`.
-- **Accept:** pixel-difference comparison against reference renders (pdf.js/PDFium) on the corpus stays within a tolerance.
+- One Device that turns a page into a 2D-Engine scene (D59): paths, text, images, blend modes, soft masks, knockout and isolated groups, axial and radial shadings, tiling patterns, optional content. No rasterizer here: the engine renders the scene to pixels, a browser shows it, and `otf-2d-engine-svg` writes it as SVG.
+- Needed from `otf-pixels`: decoders for JBIG2 (generic, symbol and halftone regions), JPX/JPEG 2000 and CCITT G3/G4.
+- Needed from 2D-Engine: mesh shadings (types 4–7); ICC, CMYK and Lab colour.
+- What a scene cannot say yet is a diagnostic, never silently drawn wrong.
+- **Accept:** the scene rendered by 2D-Engine, compared by pixel difference with reference renders (pdf.js/PDFium) on the corpus stays within a tolerance.
 
 ### Phase 9: Advanced
 - True redaction: remove covered content and text from content streams, images, annotations and metadata; verify by extraction.
