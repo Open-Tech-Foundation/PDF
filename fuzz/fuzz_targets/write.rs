@@ -317,6 +317,7 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                     .map(|_| Glyph::new(u32::from(b.u16() % 300), b.f32(), b.f32()))
                     .collect();
                 let mut run = TextRun::new(FontRef(0), b.f32(), &fill, &glyphs);
+                run.letter_spacing = [None, None, Some(0.0), Some(1.0)][usize::from(b.u8() % 4)];
                 run.transform = transform(b);
                 run.mode = mode;
                 run.stroke = mode.strokes().then_some((&style, &ink));

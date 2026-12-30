@@ -1750,8 +1750,12 @@ fn plan_text(
         let cluster = cluster_text(offset);
         !cluster.is_empty() && !cluster.contains(char::is_whitespace)
     };
-    let spaced =
-        increasing && is_letter_spaced(font, glyphs, text, clusters, f64::from(run.size()));
+    // What the scene says of its spacing; else it is found by shaping.
+    let spaced = increasing
+        && run.letter_spacing().map_or_else(
+            || is_letter_spaced(font, glyphs, text, clusters, f64::from(run.size())),
+            |spacing| spacing != 0.0,
+        );
     // Whether the last segment is a word that may go on.
     let mut word_open = false;
     let mut segments: Vec<Segment> = Vec::new();

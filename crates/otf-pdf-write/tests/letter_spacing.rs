@@ -308,6 +308,47 @@ fn what_is_not_letter_spacing_is_as_it_was() {
     assert_eq!(replaced("A BC", &spaced("A BC", 20.0, 2.0, true)), ["BC"]);
 }
 
+/// A run that says its letter spacing is taken at its word: what shaping
+/// would find, or could not, does not matter.
+#[test]
+fn a_run_that_says_its_spacing_is_believed() {
+    let replaced = |text: &str, glyphs: &Run, spacing: Option<f32>| {
+        let ink = Paint::hex(0x111111ff);
+        replacements(&open(&one_page(|b| {
+            let mut run = run(text, 20.0, (30.0, 60.0), glyphs, &ink);
+            run.letter_spacing = spacing;
+            b.draw_text_run(&run).unwrap();
+        })))
+    };
+    let none: [&str; 0] = [];
+    let even = spaced("TWO WORDS", 20.0, 2.0, true);
+    let words = ["TWO", "WORDS"];
+    assert_eq!(replaced("TWO WORDS", &even, None), words);
+    assert_eq!(replaced("TWO WORDS", &even, Some(2.0)), words);
+    assert_eq!(replaced("TWO WORDS", &even, Some(-0.5)), words);
+    // Said to be something else that moves the glyphs: tracking in the font.
+    assert_eq!(replaced("TWO WORDS", &even, Some(0.0)), none);
+    // Where shaping cannot tell: steps that are not even, and glyphs the
+    // font does not give for the text, as small capitals are.
+    let mut uneven = spaced("UNEVEN", 20.0, 2.0, true);
+    uneven.0[3].x += 0.5;
+    let others = spaced("CAPS", 20.0, 2.0, true);
+    for (text, glyphs) in [("UNEVEN", &uneven), ("caps", &others)] {
+        assert_eq!(replaced(text, glyphs, None), none, "{text}");
+        assert_eq!(replaced(text, glyphs, Some(0.0)), none, "{text}");
+        assert_eq!(replaced(text, glyphs, Some(2.0)), [text]);
+    }
+    // One letter has no gap in it.
+    let letters = spaced("A B C", 20.0, 2.0, true);
+    assert_eq!(replaced("A B C", &letters, Some(2.0)), none);
+    // Right-to-left text stays letter by letter.
+    let (glyphs, mut clusters) = spaced("ABCD", 20.0, 2.0, false);
+    clusters.iter_mut().for_each(|c| *c *= 2);
+    clusters.reverse();
+    let hebrew = "\u{5e9}\u{5dc}\u{5d5}\u{5dd}";
+    assert_eq!(replaced(hebrew, &(glyphs, clusters), Some(2.0)), none);
+}
+
 /// Poppler reads a replacement of several letters backwards in right-to-left
 /// text, so there it is letter by letter, as without spacing.
 #[test]

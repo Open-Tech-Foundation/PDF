@@ -1,5 +1,5 @@
-//! Telling letter spacing from kerning (D66). A scene has where each glyph
-//! is, and not why.
+//! Telling letter spacing from kerning (D66), for runs whose scene does not
+//! say: it has where each glyph is, and not why.
 
 use otf_2d_engine_scene::Glyph;
 use otf_fonts_core::Tag;

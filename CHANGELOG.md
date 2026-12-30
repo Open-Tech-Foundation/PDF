@@ -54,7 +54,9 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-write:** letter-spaced words read back whole. Poppler takes the
   gaps in them for spaces at some sizes ("INVOI CE" at 0.1 em), so each word
   carries its text as `/ActualText` (D66). Nothing moves. Text that is only
-  kerned, and right-to-left text, is written as before. pdf.js does not read
+  kerned, and right-to-left text, is written as before. A run that says its
+  spacing (`TextRun::letter_spacing`, 2D-Engine 0.8) is taken at its word;
+  others are shaped again to tell spacing from kerning. pdf.js does not read
   `/ActualText`, and still splits words spaced by more than about 0.1 em.
 - **otf-pdf-font:** a small file could keep text extraction busy for minutes
   (a 445 KB one, over a minute): the code space of a CMap was read from the
