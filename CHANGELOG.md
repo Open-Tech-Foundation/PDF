@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
 ### Changed
 - **Breaking, otf-pdf-write:** moved to 2D-Engine 0.9, whose types are in the
   API. The files written are the same. x86-64 programs need x86-64-v3, which
