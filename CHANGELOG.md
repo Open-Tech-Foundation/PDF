@@ -8,6 +8,9 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Internal
+- The lint job passes with Rust 1.101's clippy.
+
 ## [0.8.0] - 2026-12-30
 
 ### Changed
