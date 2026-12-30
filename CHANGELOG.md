@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.7.0] - 2026-12-30
+
 ### Added
 - **otf-pdf-write:** images that carry an ICC profile are written in it, as
   `ICCBased`, each profile once (D61), and `PdfWriter::set_image_intent` sets
