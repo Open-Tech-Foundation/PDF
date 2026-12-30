@@ -8,6 +8,8 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-30
+
 ### Changed
 - **Breaking, otf-pdf-write:** moved to Pixels 0.12, whose `Image` is in the
   API. The files written are the same.
