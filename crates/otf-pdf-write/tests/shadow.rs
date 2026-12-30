@@ -17,7 +17,7 @@ use otf_pdf_doc::{Document, SaveOptions};
 use otf_pdf_syntax::{Dict, ObjId, Object, OpenOptions};
 use otf_pdf_text::TextExtractor;
 use otf_pdf_write::color::{BlendMode, BlendSpace, Cmyk, Color};
-use otf_pdf_write::geom::{Affine, Path, Rect, RectRadii, Size, Vec2};
+use otf_pdf_write::geom::{Affine, CornerRadii, Path, Rect, RectRadii, Size, Vec2};
 use otf_pdf_write::scene::{
     BoxShadow, FillRule, FontIdentity, FontRef, Glyph, GlyphOptions, Paint, PaintColor, Scene,
     SceneBuilder, SceneUnit, SourceText,
@@ -457,11 +457,56 @@ fn the_box_edge_is_a_vector_path() {
     assert!(ops.contains(" gs"), "{ops}");
 }
 
+/// `border-radius: 50%` on wide boxes (2D-Engine D-119): the shadow and the
+/// clip that keeps it out of the box, or in it, are ellipses.
+#[test]
+fn elliptical_corners_render_as_the_engine_draws_them() {
+    let size = (300, 110);
+    let boxes = [
+        (Rect::new(20.0, 25.0, 130.0, 75.0), false),
+        (Rect::new(170.0, 25.0, 280.0, 75.0), true),
+    ];
+    let scene = scene(|b| {
+        for (rect, inset) in boxes {
+            let half = Vec2::new(rect.width() / 2.0, rect.height() / 2.0);
+            let shadow = BoxShadow {
+                offset: Vec2::new(0.0, 6.0),
+                blur: 10.0,
+                inset,
+                ..BoxShadow::new(rect, CornerRadii::uniform(half))
+            };
+            b.box_shadow(&shadow, Affine::IDENTITY, black(0.3)).unwrap();
+        }
+    });
+    let bytes = write(&scene, size);
+    let Some((w, _, ours)) = poppler(&bytes, "elliptical", Poppler::Cairo, 1) else {
+        return;
+    };
+    let engine = reference(&scene, size, 1);
+    // Off an ellipse's edge by more than a pixel and a half.
+    let away = |x: f64, y: f64| {
+        boxes.iter().all(|(r, _)| {
+            let (a, b) = (r.width() / 2.0, r.height() / 2.0);
+            let (dx, dy) = ((x - r.x0 - a) / a, (y - r.y0 - b) / b);
+            (dx.hypot(dy) - 1.0).abs() * b > 1.5
+        })
+    };
+    let (interior, at) = largest_difference(&ours, &engine, w, 1, away);
+    assert!(interior <= CAIRO.interior, "{interior} codes at {at:?}");
+    let (edge, at) = largest_difference(&ours, &engine, w, 1, |_, _| true);
+    assert!(edge <= dense(CAIRO).edge, "{edge} codes at {at:?}");
+    // The corner of the wide box is outside the ellipse, so in shadow only
+    // as far as that is round: a square corner would be dark here.
+    let red = |x: u32, y: u32| ours[((y * w + x) * 3) as usize];
+    assert!(red(75, 80) < 215, "{}", red(75, 80));
+    assert_eq!(red(75, 50), 255, "the box itself is clear");
+    assert!(red(22, 73) > 235, "{}", red(22, 73));
+}
+
 #[test]
 fn a_zero_blur_shadow_is_a_sharp_offset_copy() {
     // `box-shadow: 8px 8px 0 rgb(0 0 0 / 0.5)`: no blur, so the mask is
-    // the moved box, blurred only by the engine's least blur, 0.29 mask
-    // pixels.
+    // the moved box, with hard edges (2D-Engine D-120).
     let card = Card {
         rect: Rect::new(24.0, 24.0, 104.0, 84.0),
         radius: 0.0,
@@ -481,8 +526,8 @@ fn a_zero_blur_shadow_is_a_sharp_offset_copy() {
     );
     // With no blur the copy's own outline is a hard edge too, drawn from a
     // 150 dpi mask: an edge, like the box's. Its corner pixel, half-covered
-    // both ways at a step of 127 codes, is 27 codes from the engine's: the
-    // mask's pixels do not line up with the page's.
+    // both ways at a step of 127 codes, is 38 codes from the engine's, which
+    // is hard there: the mask's pixels do not line up with the page's.
     let copy = Card {
         rect: Rect::new(32.0, 32.0, 112.0, 92.0),
         radius: 0.0,
@@ -490,7 +535,7 @@ fn a_zero_blur_shadow_is_a_sharp_offset_copy() {
     };
     let sharp = Bounds {
         interior: 2,
-        edge: 32,
+        edge: 40,
     };
     compare(
         &scene,

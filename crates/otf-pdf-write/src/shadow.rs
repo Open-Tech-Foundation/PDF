@@ -9,7 +9,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-use otf_2d_engine_geom::Affine;
+use otf_2d_engine_geom::{Affine, CornerRadii, PathBuilder, Rect};
 use otf_2d_engine_scene::{
     BoxShadow, DrawItem, ImageRef, Paint, PatternRef, ResolveParams, ResolvedScene, Resolver,
 };
@@ -66,6 +66,59 @@ impl ShadowOptions {
         }
         Ok(())
     }
+}
+
+/// How far a cubic's handles reach along a quarter of a circle of radius 1.
+const ARC_HANDLE: f64 = 0.552_284_749_830_793_4;
+
+/// Adds a rectangle whose corners may be elliptical, clamped as CSS clamps
+/// them. `PathBuilder::rounded_rect` takes circular ones only; for those
+/// this is the same path.
+pub(crate) fn rounded_rect(path: &mut PathBuilder, rect: Rect, radii: CornerRadii) {
+    let r = rect.normalized();
+    let radii = radii.clamped_to(r);
+    if radii == CornerRadii::ZERO {
+        path.rect(r);
+        return;
+    }
+    let k = ARC_HANDLE;
+    let (x0, y0, x1, y1) = (r.x0, r.y0, r.x1, r.y1);
+    let (tl, tr) = (radii.top_left, radii.top_right);
+    let (br, bl) = (radii.bottom_right, radii.bottom_left);
+    path.move_to((x0 + tl.x, y0));
+    path.line_to((x1 - tr.x, y0));
+    if tr.x > 0.0 {
+        path.curve_to(
+            ((x1 - tr.x + k * tr.x).min(x1), y0),
+            (x1, (y0 + tr.y - k * tr.y).max(y0)),
+            (x1, y0 + tr.y),
+        );
+    }
+    path.line_to((x1, y1 - br.y));
+    if br.x > 0.0 {
+        path.curve_to(
+            (x1, (y1 - br.y + k * br.y).min(y1)),
+            ((x1 - br.x + k * br.x).min(x1), y1),
+            (x1 - br.x, y1),
+        );
+    }
+    path.line_to((x0 + bl.x, y1));
+    if bl.x > 0.0 {
+        path.curve_to(
+            ((x0 + bl.x - k * bl.x).max(x0), y1),
+            (x0, (y1 - bl.y + k * bl.y).min(y1)),
+            (x0, y1 - bl.y),
+        );
+    }
+    path.line_to((x0, y0 + tl.y));
+    if tl.x > 0.0 {
+        path.curve_to(
+            (x0, (y0 + tl.y - k * tl.y).max(y0)),
+            ((x0 + tl.x - k * tl.x).max(x0), y0),
+            (x0 + tl.x, y0),
+        );
+    }
+    path.close();
 }
 
 /// How many pixels `shadow`'s mask has at `scale`, as `shadow_mask`
@@ -191,7 +244,7 @@ impl<'a> Check<'a> {
 
 #[cfg(test)]
 mod tests {
-    use otf_2d_engine_geom::{Rect, RectRadii};
+    use otf_2d_engine_geom::{Path, RectRadii, Vec2};
 
     use super::*;
 
@@ -233,5 +286,35 @@ mod tests {
             options.scale(Affine::scale_non_uniform(1.0, 0.0), 1.0),
             None
         );
+    }
+
+    /// With circular corners it is the engine's path, to the bit, and with
+    /// others it stays in the rectangle and meets its sides at the radii.
+    #[test]
+    fn rounded_rectangles() {
+        let rect = Rect::new(3.0, 5.0, 103.7, 45.1);
+        for radii in [
+            RectRadii::uniform(0.0),
+            RectRadii::uniform(8.0),
+            RectRadii::uniform(500.0),
+            RectRadii::new(1.0, 0.0, 30.0, 7.5),
+        ] {
+            let mut ours = Path::builder();
+            rounded_rect(&mut ours, rect, radii.into());
+            let mut engines = Path::builder();
+            engines.rounded_rect(rect, radii);
+            let (ours, engines) = (ours.finish(), engines.finish());
+            assert_eq!(ours.points(), engines.points(), "{radii:?}");
+            assert_eq!(ours.verbs(), engines.verbs(), "{radii:?}");
+        }
+        // `border-radius: 50%`: an ellipse, through the middle of each side.
+        let mut path = Path::builder();
+        let half = Vec2::new(rect.width() / 2.0, rect.height() / 2.0);
+        rounded_rect(&mut path, rect, CornerRadii::uniform(half));
+        let path = path.finish();
+        for p in path.points() {
+            assert!(p.x >= rect.x0 && p.x <= rect.x1 && p.y >= rect.y0 && p.y <= rect.y1);
+        }
+        assert_eq!(path.points()[0].x, rect.x0 + half.x);
     }
 }

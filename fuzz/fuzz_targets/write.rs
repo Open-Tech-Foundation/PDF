@@ -13,7 +13,7 @@ use otf_pdf_doc::{Document, SaveOptions};
 use otf_pdf_fuzz::record;
 use otf_pdf_syntax::OpenOptions;
 use otf_pdf_write::color::{BlendMode, BlendSpace, Color};
-use otf_pdf_write::geom::{Affine, Path, Point, Rect, RectRadii, Size, Vec2};
+use otf_pdf_write::geom::{Affine, CornerRadii, Path, Point, Rect, Size, Vec2};
 use otf_pdf_write::pixels::{Image, ImageDescriptor, PixelFormat};
 use otf_pdf_write::scene::{
     BoxShadow, ColorStop, ContentTag, Dash, DropShadow, Extend, FillRule, FontIdentity, FontRef,
@@ -260,7 +260,7 @@ fn draw(s: &mut SceneBuilder<'_>, b: &mut Bytes) {
                     inset: b.u8() % 2 == 0,
                     ..BoxShadow::new(
                         Rect::new(b.f64(), b.f64(), b.f64(), b.f64()),
-                        RectRadii::new(b.f64(), b.f64(), b.f64(), b.f64()),
+                        CornerRadii::from_array(std::array::from_fn(|_| b.f64())),
                     )
                 };
                 let color = Color::from_srgb8(b.u8(), b.u8(), b.u8(), b.u8());

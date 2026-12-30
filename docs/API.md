@@ -152,7 +152,7 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Tiling patterns | `PatternType 1`, coloured; an uncoloured one is written in its paint's colour |
 | Text render modes, text clips | `Tr` 0 to 7; invisible text is searchable |
 | Blend space `Srgb` (`SceneBuilder::set_blend_space`) | Pages and layer forms with transparency blend in `DeviceRGB` (`/Group /S /Transparency /CS /DeviceRGB`); linear-light scenes name no space |
-| Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask |
+| Linear and radial gradients: pad, repeat, reflect; RGB, CMYK or spot stops; alpha | Shading patterns; varying alpha as a soft mask. Conic gradients are refused: PDF has no shading for them |
 | Images (`add_image`, `add_encoded_image`), drawn or as a fill paint | Image XObjects: JPEG as it is, others Flate with a soft mask for alpha, with a palette (`Indexed`) if that is smaller, or as a stencil (`ImageMask`) if one colour is there or not; in the ICC profile they carry (`ICCBased`), with a rendering intent (`set_image_intent`) |
 | Box shadows (`SceneBuilder::box_shadow`), outer and inset | The shadow's density as a 150 dpi `DeviceGray` image in a luminosity soft mask, its colour filled under it, clipped by the box's vector path (`set_shadow_resolution`, `set_max_mask_pixels`) |
 | Content tags of the role `OC` (`LAYER_ROLE`), and `add_layer` | Layers to show and hide: marked content `/OC`, `/OCProperties` with which show and which are locked |

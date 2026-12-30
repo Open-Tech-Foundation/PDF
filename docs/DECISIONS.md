@@ -287,6 +287,7 @@ The six reading targets fuzz what a PDF file feeds us. The writer's inputs are t
 - **Resolution** is a writer option: `set_shadow_resolution`, 150 dpi by default, at the page's scale (points per unit × the transform's longer axis), for pages added afterwards.
 - **Limit.** `set_max_mask_pixels`, 2²⁴ by default. A mask over it is `Error::ShadowTooLarge`, checked for every shadow before anything of the page is written: a shadow is never dropped or drawn coarser to fit.
 - **Checked** against 2D-Engine's CPU render of the same sRGB scene, Tailwind's `shadow-sm` to `shadow-2xl` and `inset-shadow-sm`, a zero-blur shadow, shadows past the page's edge, and a shadow in a translucent layer. Poppler's Cairo backend at 96 dpi is within 2 codes away from the box's edge and 6 on it (16 for dense shadows). Poppler's Splash and Ghostscript, shrinking the 150 dpi mask to 96 dpi, sample it about a pixel off, which darkens small shadows by up to 15 codes next to the box. Both match from 192 dpi up, where they enlarge the mask, so the test checks Splash at 192 dpi. That is how those renderers scale soft masks, not the file. Text extraction is unchanged by shadows, through our extractor and `pdftotext`.
+- **Since 2D-Engine 0.8** a box may have elliptical corners (its D-119), and its clip has the same ellipses; a shadow without blur has a hard edge in the mask (its D-120), where the least blur was. At 96 dpi the corner pixel of such a shadow is up to 38 codes from the engine's, as the mask's pixels do not line up with the page's.
 - The writer fuzz target draws shadows with arbitrary values, resolution and limit (D47).
 
 ## D50: Blend space
@@ -396,7 +397,7 @@ Phase 8 was planned as a raster device drawing into `otf-pixels` buffers, beside
 ## D60: Supply-chain and fuzz-reach gates
 As in Fonts, 2D-Engine and Pixels.
 - **`tsr deny`** and a CI job run `cargo deny check`: advisories, yanked crates, licences and sources. The licences are the ecosystem's four. BSD-3-Clause is excepted for `brotli` and `alloc-no-stdlib` by name: they are the encoder our tests make streams with, and no published crate of ours has them.
-- **One copy** of `read-fonts`, `skrifa`, `otf-fonts-core`, `otf-pixels-core` and `otf-2d-engine-scene` is required, as their types meet in one program. `otf-compress` is not on the list yet: `otf-pixels-codec-png` 0.10 is still on 0.3, which our tests have beside the 0.4 we publish with.
+- **One copy** of `read-fonts`, `skrifa`, `otf-fonts-core`, `otf-pixels-core` and `otf-2d-engine-scene` is required, as their types meet in one program. So is one of `otf-compress`, since Pixels 0.11 moved to the 0.4 we publish with.
 - **Reach.** A fuzz target that refuses its inputs early finds nothing and still passes, as the writer's did until 0.6. Each target now says at its top what counts as reaching what it tests, reports how many inputs did, and `tsr fuzz` fails one under 20%. The readers get there with files damaged in up to four bytes, and pages made around the input; the writer with long seeded inputs.
 
 ## D61: Images in ICC profiles

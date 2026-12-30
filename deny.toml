@@ -36,8 +36,7 @@ deny = [
     { name = "otf-fonts-core", deny-multiple-versions = true },
     { name = "otf-pixels-core", deny-multiple-versions = true },
     { name = "otf-2d-engine-scene", deny-multiple-versions = true },
-    # otf-compress belongs here once a release of otf-pixels-codec-png uses
-    # 0.4: until then our tests, which read PNGs, have 0.3 as well.
+    { name = "otf-compress", deny-multiple-versions = true },
 ]
 
 [sources]

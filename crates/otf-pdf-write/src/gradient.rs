@@ -59,6 +59,9 @@ pub(crate) enum Alpha {
     Mask(Dict),
 }
 
+/// PDF has no shading that sweeps around a point.
+pub(crate) const CONIC: &str = "conic gradients";
+
 /// Where a gradient is drawn: what maps its space to the stream's base
 /// space and on to the pattern's parent space, and the area it has to
 /// cover there.
@@ -103,6 +106,7 @@ pub(crate) fn gradient(
             stops,
             extend,
         ),
+        Paint::ConicGradient { .. } => return Err(Error::Unsupported(CONIC)),
         _ => return Err(Error::Unsupported("a paint that is not a gradient")),
     };
     let stops: Vec<ColorStop> = resolved

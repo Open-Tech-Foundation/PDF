@@ -961,7 +961,7 @@ impl<'w> PageWriter<'w> {
             clip.rect(mask.rect);
         }
         if !empty_box {
-            clip.rounded_rect(bx, radii);
+            crate::shadow::rounded_rect(&mut clip, bx, radii);
         }
         let mut clipping = Content::default();
         clipping.path(clip.finish().elements(), transform);
@@ -1585,7 +1585,9 @@ fn constant_alpha(resolved: &ResolvedScene<'_>, paint: &Paint) -> Option<f32> {
     match paint {
         Paint::Solid(color) => Some(alpha_of(*color)),
         Paint::Pattern { color, .. } => Some(color.map_or(1.0, alpha_of)),
-        Paint::LinearGradient { stops, .. } | Paint::RadialGradient { stops, .. } => {
+        Paint::LinearGradient { stops, .. }
+        | Paint::RadialGradient { stops, .. }
+        | Paint::ConicGradient { stops, .. } => {
             let mut alphas = resolved.stops(*stops).map(|s| alpha_of(s.color));
             let first = alphas.next()?;
             alphas.all(|a| a == first).then_some(first)

@@ -36,15 +36,16 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-write:** `add_encoded_image` no longer converts an image to sRGB
   from its profile, or ignores a JPEG's: it writes the pixels as they are, in
   that profile.
-- **Breaking, otf-pdf-write:** moved to 2D-Engine 0.7, Fonts 0.11 and
-  Pixels 0.10, whose types are in the API; and **otf-pdf-syntax** to
-  Compress 0.4. Nothing in how PDF uses the engine or fonts changed: only
-  code that sets `LayoutOptions::overflow_wrap` does, which is an
-  `OverflowWrap` now (Fonts 0.10). Flate streams have different bytes, and
-  are a little smaller, as Compress 0.4 packs them better; the three
-  committed example PDFs are regenerated for that alone. Their objects are
-  the same but for the `/ID` made from those bytes, and they render to the
-  same pixels.
+- **Breaking, otf-pdf-write:** moved to 2D-Engine 0.8, Fonts 0.12 and
+  Pixels 0.11, whose types are in the API; and **otf-pdf-syntax** to
+  Compress 0.4. Code that sets `LayoutOptions::overflow_wrap` changes, as it
+  is an `OverflowWrap` now (Fonts 0.10). Box shadows may have elliptical
+  corners, and one without blur has hard edges in its mask. Conic gradients
+  are refused by name, as PDF has no shading for them. Flate streams have
+  different bytes, and are a little smaller, as Compress 0.4 packs them
+  better; the three committed example PDFs are regenerated for that alone.
+  Their objects are the same but for the `/ID` made from those bytes, and
+  they render to the same pixels.
 
 ### Fixed
 - **otf-pdf-syntax:** a damaged Flate or Brotli stream, read leniently, keeps

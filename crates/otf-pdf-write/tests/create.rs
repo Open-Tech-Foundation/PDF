@@ -671,6 +671,33 @@ fn refuses_what_it_cannot_write() {
         .unwrap();
     });
     assert!(matches!(err, Err(Error::Unsupported(_))), "{err:?}");
+    // PDF has no shading that sweeps around a point: refused by name.
+    let err = one_page(|b| {
+        let stops = b
+            .intern_stops(&[
+                otf_pdf_write::scene::ColorStop::new(0.0, Color::from_rgba8_hex(0x000000ff)),
+                otf_pdf_write::scene::ColorStop::new(1.0, Color::from_rgba8_hex(0xffffffff)),
+            ])
+            .unwrap();
+        let paint = Paint::ConicGradient {
+            center: Point::new(5.0, 5.0),
+            start_angle: 0.0,
+            turns: (0.0, 1.0),
+            stops,
+            extend: otf_pdf_write::scene::Extend::Pad,
+        };
+        b.fill(
+            FillRule::NonZero,
+            Affine::IDENTITY,
+            &paint,
+            &rect(0.0, 0.0, 10.0, 10.0),
+        )
+        .unwrap();
+    });
+    assert!(
+        matches!(err, Err(Error::Unsupported(what)) if what == "conic gradients"),
+        "{err:?}"
+    );
     // A glyph run whose font the scene records but the writer was not given.
     let mut scene = Scene::with_unit(SceneUnit::Point);
     let mut b = SceneBuilder::new(&mut scene);
