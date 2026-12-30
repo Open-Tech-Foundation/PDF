@@ -36,6 +36,10 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-write:** `add_encoded_image` no longer converts an image to sRGB
   from its profile, or ignores a JPEG's: it writes the pixels as they are, in
   that profile.
+- **otf-pdf-text:** a letter-spaced word our writer wrote comes back as one
+  `TextChar` holding the whole word, as any `/ActualText` does, and not one
+  for each letter (D66). Code that counts or places letters by `TextChar`
+  sees fewer. The text itself is the same.
 - **Breaking, otf-pdf-write:** moved to 2D-Engine 0.8, Fonts 0.12 and
   Pixels 0.11, whose types are in the API; and **otf-pdf-syntax** to
   Compress 0.4. Code that sets `LayoutOptions::overflow_wrap` changes, as it
