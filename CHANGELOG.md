@@ -50,6 +50,19 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-syntax:** a damaged Flate or Brotli stream, read leniently, keeps
   everything that decodes before the damage. The output of the last 1 KiB of
   input before it was lost.
+- **otf-pdf-font:** a small file could keep text extraction busy for minutes
+  (a 445 KB one, over a minute): the code space of a CMap was read from the
+  start for every byte shown, and its CID and Unicode ranges, and `/W` and
+  `/W2`, for every character. All are put in order once now, and looked up
+  (D65). That file takes 0.08 s. A font written in a page's resources is
+  loaded once for each content stream, not at every `Tf`, and CMaps, widths
+  and font programs that several fonts share are read once.
+- **Breaking, otf-pdf-font, otf-pdf-content, otf-pdf-syntax:** a font table
+  over a limit is `Error::Limit`, where entries past 1,048,576 were dropped
+  and a CMap too large to decode read as none. The limits are
+  `Limits::max_font_entries`, `max_code_space_blocks` and `max_code_text`,
+  each with its `LimitKind`. So `FontLoader::load`, `load_font` and
+  `CMap::parse` return a `Result`, and `CMap::parse` takes the `Limits`.
 
 ### Internal
 - Decided (D59): `otf-pdf-render` will turn a page into a 2D-Engine scene, not
@@ -61,8 +74,9 @@ versioning: [SemVer](https://semver.org/).
 - `cargo deny` is a gate (`tsr deny`) and a CI job (D60).
 - Every fuzz target reports how many inputs reach what it tests, and
   `tsr fuzz` fails one under 20% (D60). The targets that read PDFs damage
-  valid files and build pages around their input to get there. Half the inputs
-  of the text target are the content of a page.
+  valid files and build pages around their input to get there. Of the text
+  target's inputs, a quarter are the content of a page and half the tables of a
+  composite font, and it starts from CMaps made to be slow (D65).
 
 ## [0.6.0] - 2026-12-23
 

@@ -44,6 +44,33 @@ for i in range(600):
 PY
 }
 
+# Composite fonts whose CMaps are slow to look up unless they are arranged for
+# it (D65), as the `text` target takes them: a byte that says so, the CMap, and
+# as many bytes to show.
+text_seeds() {
+    mkdir -p "$1"
+    python3 - "$1" <<'PY'
+import pathlib, sys
+def section(kind, line, n):
+    return f"1 begin{kind} " + "".join(line(i) for i in range(1, n)) + f"end{kind} "
+wide = "1 begincodespacerange <0000> <ffff> endcodespacerange "
+seeds = {
+    # No byte shown begins a code.
+    "code-space": (section("codespacerange", lambda i: f"<{2*i:06x}> <{2*i:06x}> ", 2000), b"\xff"),
+    # Ranges in which each byte has bounds of its own, up to the limit.
+    "blocks": (section("codespacerange", lambda i: f"<{i%200:02x}{i//200:02x}40> <{i%200+9:02x}{i//200+1:02x}fc> ", 256), b"\x05\x01\xff"),
+    "bfchar": (wide + section("bfchar", lambda i: f"<{i:04x}> <0041> ", 2000), b"\x00\x01"),
+    "bfrange": (section("bfrange", lambda i: f"<{i:08x}> <{0xffffffff-i:08x}> <0041> ", 1500) + wide, b"\x00\x01"),
+    "cidrange": (section("cidrange", lambda i: f"<{i:08x}> <{0xffffffff-i:08x}> 0 ", 1500) + wide, b"\x00\x01"),
+    "long-text": (wide + f"1 beginbfchar <0001> <{'0041'*256}> endbfchar ", b"\x00\x01"),
+}
+for name, (cmap, shown) in seeds.items():
+    cmap = cmap.encode()
+    data = b"\x02" + cmap + (shown * len(cmap))[:len(cmap)]
+    pathlib.Path(sys.argv[1], name).write_bytes(data)
+PY
+}
+
 for fuzz_target in "${targets[@]}"; do
     mkdir -p "$corpus/$fuzz_target"
     # libFuzzer writes to the first directory only; the rest are read.
@@ -53,6 +80,10 @@ for fuzz_target in "${targets[@]}"; do
         seeds+=("$corpus/write-seeds")
     else
         seeds+=("$root/corpus/malformed" "$root/corpus/encrypted" "$root/corpus/text")
+    fi
+    if [ "$fuzz_target" = text ]; then
+        text_seeds "$corpus/text-seeds"
+        seeds+=("$corpus/text-seeds")
     fi
     cargo +nightly fuzz run --target "$target" "$fuzz_target" "${seeds[@]}" \
         -- -max_total_time="$seconds" 2>&1 | tee "$log"

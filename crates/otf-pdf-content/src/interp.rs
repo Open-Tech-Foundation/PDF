@@ -8,6 +8,7 @@ use otf_pdf_doc::{Page, Store};
 use otf_pdf_syntax::{Dict, Error, LimitKind, ObjId, Object, Result};
 
 use crate::device::{Device, FillRule, FontLoader, Glyph, GraphicsState, Image, PathSegment};
+use crate::fonts::NamedFonts;
 use crate::matrix::Matrix;
 use crate::ops::{Operation, name_at, parse_content};
 
@@ -123,6 +124,7 @@ impl Interpreter<'_> {
         };
         let mut path: Vec<PathSegment> = Vec::new();
         let mut pending_clip: Option<FillRule> = None;
+        let mut named = NamedFonts::default();
 
         for Operation { operator, operands } in &ops {
             match operator.as_slice() {
@@ -260,11 +262,8 @@ impl Interpreter<'_> {
                         state.text.size = size;
                     }
                     if let Some(name) = name_at(operands, 0) {
-                        state.text.font = resources
-                            .get(b"Font")
-                            .and_then(|f| self.store.resolve_dict(f))
-                            .and_then(|fonts| fonts.get(name.as_bytes()).cloned())
-                            .and_then(|font| self.fonts.load(self.store, &font));
+                        state.text.font =
+                            named.get(name.as_bytes(), resources, self.store, self.fonts)?;
                     }
                 }
                 b"Td" => {
@@ -685,8 +684,8 @@ mod tests {
     struct NoFonts;
 
     impl FontLoader for NoFonts {
-        fn load(&self, _: &Store, _: &Object) -> Option<Arc<dyn Font>> {
-            None
+        fn load(&self, _: &Store, _: &Object) -> Result<Option<Arc<dyn Font>>> {
+            Ok(None)
         }
     }
 

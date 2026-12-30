@@ -50,7 +50,8 @@ fuzz_target!(|data: &[u8]| {
         });
     let data = spelt.as_deref().unwrap_or(data);
     let parsed = parse_content(data, &Limits::default());
-    let cmap = CMap::parse(data);
+    // One over a limit maps nothing.
+    let cmap = CMap::parse(data, &Limits::default()).unwrap_or_default();
     let mut reached = parsed.is_ok_and(|ops| ops.iter().any(|op| !op.operands.is_empty()));
     for (code, _) in cmap.codes(data).into_iter().take(256) {
         reached |= cmap.unicode(code).is_some();

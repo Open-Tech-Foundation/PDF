@@ -5,7 +5,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use otf_pdf_doc::Store;
-use otf_pdf_syntax::{Dict, Name, ObjId, Object};
+use otf_pdf_syntax::{Dict, Name, ObjId, Object, Result};
 
 use crate::matrix::Matrix;
 
@@ -34,8 +34,11 @@ pub trait Font: Send + Sync + fmt::Debug {
 
 /// Loads fonts from font dictionaries; implementations cache them.
 pub trait FontLoader {
-    /// The font for `font` (a reference to, or a, font dictionary).
-    fn load(&self, store: &Store, font: &Object) -> Option<Arc<dyn Font>>;
+    /// The font for `font` (a reference to, or a, font dictionary), or
+    /// `None` if it is none. An error is a limit the font goes over, and
+    /// ends the reading of the page: text with some of a font's tables left
+    /// out would pass for all of it.
+    fn load(&self, store: &Store, font: &Object) -> Result<Option<Arc<dyn Font>>>;
 }
 
 /// The text state (§9.3).

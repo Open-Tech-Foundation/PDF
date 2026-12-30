@@ -431,3 +431,11 @@ As in Fonts, 2D-Engine and Pixels.
 - **Not stencils:** an image in an ICC profile, as the colour a page sets is in a device's space, and one with partly transparent edges, which a stencil would make hard.
 - Smooth sampling is still asked for with `/Interpolate`. A stencil's edges stay harder than a soft mask's when it is enlarged, in readers that do not smooth stencils.
 - JPEGs are kept as they are, whatever they show.
+
+## D65: Font tables are looked up, not read through
+- **Cause.** `CMap::codes` compared each byte shown with every code space range, once for each code length: 99,000 ranges and 2,000,000 bytes are 8 × 10¹¹ comparisons, from a file of 445 KB. Stack samples of that file were all in that loop. CIDs, `ToUnicode`, `/W` and `/W2` had the same loop for each character, over their own ranges.
+- **Ranges** (`Ranges`) are sorted once into pieces that do not overlap, each with the range that wins there, the last given, as before. There are at most twice as many pieces as ranges, whatever overlaps, and no range is expanded. A lookup is a binary search.
+- **Code space** (`CodeSpace`). A range is a block: each byte has its own bounds, so `<8140> <9FFC>` is not one run of numbers. Those that are one run are sorted, merged and searched. For the others there is one bit for each block, place and byte value; a code is in the space if some block's bit is set for all its bytes.
+- **Limits, as errors.** Blocks cost time for every character still, one step for 64, so there may be 256 (`max_code_space_blocks`); real CMaps have fewer than ten. `max_font_entries` replaces a cut-off that dropped the rest in silence. `max_code_text` is ISO 32000-2's 512 bytes for a code's text, as that text is copied for every character. A font over a limit fails the page: `FontLoader::load` returns a `Result` for it.
+- **Loading.** Font dictionaries that are no objects are kept for the content stream that names them, and the parts fonts share for the document, so that many small fonts cannot each read one large table again.
+- The output still grows with the characters shown, each up to 512 bytes of text. `max_decoded_size` bounds the characters; hosts that take uploads should lower it.

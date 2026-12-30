@@ -73,28 +73,72 @@ pub fn pdf(data: &[u8]) -> Vec<u8> {
 /// A one-page file with `content` between text operators, in a font whose
 /// `ToUnicode` is the same bytes, so that both parsers see them.
 pub fn page(content: &[u8]) -> Vec<u8> {
-    let half = content.len() / 2;
-    let (map, drawn) = content.split_at(half);
-    let mut out = b"%PDF-1.7\n1 0 obj\n<</Type/Catalog/Pages 2 0 R>>\nendobj\n\
-        2 0 obj\n<</Type/Pages/Kids[3 0 R]/Count 1>>\nendobj\n\
-        3 0 obj\n<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]\
-        /Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>\nendobj\n\
-        5 0 obj\n<</Type/Font/Subtype/Type1/BaseFont/Helvetica/ToUnicode 6 0 R>>\nendobj\n"
-        .to_vec();
-    for (id, before, body, after) in [
-        (
-            4,
-            &b"BT /F1 24 Tf 72 720 Td (Hello) Tj "[..],
-            drawn,
-            &b" ET"[..],
-        ),
-        (6, b"1 beginbfchar <41> <0B95> endbfchar ", map, b""),
-    ] {
-        let length = before.len() + body.len() + after.len();
-        out.extend(format!("{id} 0 obj\n<</Length {length}>>\nstream\n").bytes());
-        out.extend([before, body, after].concat());
-        out.extend(b"\nendstream\nendobj\n");
+    let (map, drawn) = content.split_at(content.len() / 2);
+    one_page(
+        "/Subtype/Type1/BaseFont/Helvetica/ToUnicode 6 0 R",
+        &[b"BT /F1 24 Tf 72 720 Td (Hello) Tj ", drawn, b" ET"],
+        &[b"1 beginbfchar <41> <0B95> endbfchar ", map],
+    )
+}
+
+/// A one-page file that shows a string in a composite font. The first half
+/// of `data` is more of its CMap, which is its encoding, `ToUnicode` and,
+/// read as an array, its widths; the second is the string.
+pub fn composite(data: &[u8]) -> Vec<u8> {
+    let (map, shown) = data.split_at(data.len() / 2);
+    let shown: String = shown.iter().map(|b| format!("{b:02x}")).collect();
+    // As many numbers as there are bytes, up to what an object may hold.
+    let widths: String = map.iter().take(4096).map(|b| format!("{b} ")).collect();
+    let font = format!(
+        "/Subtype/Type0/BaseFont/A/Encoding 6 0 R/ToUnicode 6 0 R\
+         /DescendantFonts[<</Subtype/CIDFontType2/BaseFont/A/W[{widths}]/W2[{widths}]>>]"
+    );
+    one_page(
+        &font,
+        &[
+            b"BT /F1 24 Tf 72 720 Td <4142> Tj <",
+            shown.as_bytes(),
+            b"> Tj ET",
+        ],
+        &[
+            b"1 begincodespacerange <41> <42> endcodespacerange \
+              1 beginbfrange <41> <42> <0B95> endbfrange \
+              1 begincidrange <41> <42> 1 endcidrange ",
+            map,
+        ],
+    )
+}
+
+/// A one-page file: the entries of its font (object 5), its content, and a
+/// CMap (object 6).
+fn one_page(font: &str, content: &[&[u8]], map: &[&[u8]]) -> Vec<u8> {
+    let stream = |parts: &[&[u8]]| {
+        let body = parts.concat();
+        let head = format!("<</Length {}>>\nstream\n", body.len());
+        [head.as_bytes(), &body, b"\nendstream"].concat()
+    };
+    let objects = [
+        b"<</Type/Catalog/Pages 2 0 R>>".to_vec(),
+        b"<</Type/Pages/Kids[3 0 R]/Count 1>>".to_vec(),
+        b"<</Type/Page/Parent 2 0 R/MediaBox[0 0 612 792]\
+          /Resources<</Font<</F1 5 0 R>>>>/Contents 4 0 R>>"
+            .to_vec(),
+        stream(content),
+        format!("<</Type/Font{font}>>").into_bytes(),
+        stream(map),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    // With a cross-reference table, as an input may hold objects of its own,
+    // which a search for them would find.
+    let mut xref = "xref\n0 7\n0000000000 65535 f \n".to_owned();
+    for (i, object) in objects.iter().enumerate() {
+        xref += &format!("{:010} 00000 n \n", out.len());
+        out.extend(format!("{} 0 obj\n", i + 1).bytes());
+        out.extend(object);
+        out.extend(b"\nendobj\n");
     }
-    out.extend(b"trailer\n<</Size 7/Root 1 0 R>>\n%%EOF\n");
+    let at = out.len();
+    out.extend(xref.bytes());
+    out.extend(format!("trailer\n<</Size 7/Root 1 0 R>>\nstartxref\n{at}\n%%EOF\n").bytes());
     out
 }
