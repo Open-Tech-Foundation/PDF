@@ -10,4 +10,7 @@ The glyph list, encodings and standard 14 font metrics are generated from
 [pdf.js](https://github.com/mozilla/pdf.js) (Copyright Mozilla Foundation,
 Apache-2.0).
 
+Supported processors: x86-64-v3 (with AVX2; build with
+`-C target-cpu=x86-64-v3`) and any 64-bit ARM.
+
 Licensed under Apache-2.0.

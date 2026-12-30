@@ -453,3 +453,8 @@ Amends D37's text extraction. `scripts/measure-letter-spacing.py` (`tsr measure:
 - **In tagged documents** the spans are inside the element's marked content, and have no MCID. ISO 32000-2, 14.6 lets marked content nest. veraPDF passes it for PDF/UA-1 and every PDF/A profile, and pdf.js reads each element whole. Poppler's structure mode (`pdfinfo -struct-text`) does not: it takes the end of any marked content inside an element's, a `/Lang` span too, for the end of the element's. Tamil and other clusters in `/ActualText` have met that since D53. `pdftotext` is not affected.
 - **pdf.js** does not read `/ActualText`, so it still splits words spaced by more than about 0.1 em: at 0.15 em none of the 13 is whole, however written. Up to 0.1 em all are.
 - In our extractor a letter-spaced word is one `TextChar`, as other replacements are.
+
+## D67: Supported processors
+The organisation's [Code Policy](https://opentechf.org/policies/code-policy) supports x86-64-v3 and any 64-bit ARM processor, and 2D-Engine 0.9 needs it (its D-124): its pixel loops, which draw our shadow masks, are plain Rust vectorized for the processor the program is built for.
+- **We state it and set nothing for users.** The READMEs say what is supported; whoever builds the program passes `-C target-cpu=x86-64-v3`. Without it the bytes written are the same.
+- **Our own tasks** build with it, in the `RUSTFLAGS` of `tasks.toml`.

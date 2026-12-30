@@ -8,6 +8,13 @@ versioning: [SemVer](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+- **Breaking, otf-pdf-write:** moved to 2D-Engine 0.9, whose types are in the
+  API. The files written are the same. x86-64 programs need x86-64-v3, which
+  includes AVX2, as the organisation's Code Policy sets out; any 64-bit ARM
+  processor is supported (D67). Build x86-64 programs with
+  `-C target-cpu=x86-64-v3`: without it shadows take longer to write.
+
 ## [0.7.0] - 2026-12-30
 
 ### Added

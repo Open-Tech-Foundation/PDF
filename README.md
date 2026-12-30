@@ -94,6 +94,13 @@ Rust 1.98.1 or later. The `otf-pdf-cli` crate in the repository is a
 development tool (`otf-pdf info|pages|text|save|merge|sanitize …`), not
 published.
 
+Supported processors: on x86, x86-64-v3, which includes AVX2 (Intel Core from
+2013, AMD from 2015); on ARM, any 64-bit processor. Nothing checks for this.
+Build x86-64 programs with `-C target-cpu=x86-64-v3` (in `RUSTFLAGS`, or
+`build.rustflags` in Cargo's configuration): without it the output is the same,
+but shadows take longer to write. In a virtual machine, use the host's
+processor type, as others can hide AVX2.
+
 ## License
 
 Apache-2.0. See
