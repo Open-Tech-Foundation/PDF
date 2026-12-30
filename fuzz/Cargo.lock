@@ -586,6 +586,7 @@ dependencies = [
  "otf-2d-engine-raster",
  "otf-2d-engine-scene",
  "otf-fonts-core",
+ "otf-fonts-shape",
  "otf-fonts-subset",
  "otf-pdf-content",
  "otf-pdf-doc",

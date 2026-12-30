@@ -53,6 +53,7 @@ mod gradient;
 mod icc;
 mod images;
 mod layers;
+mod letter_spacing;
 mod links;
 mod page;
 mod resources;

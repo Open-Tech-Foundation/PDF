@@ -18,6 +18,7 @@ use crate::content::{Content, num};
 use crate::fonts::{self, FontEntry, Fonts, resource_name};
 use crate::gradient::{self, Alpha, GradientInk, Placement};
 use crate::images::ImageEntry;
+use crate::letter_spacing::is_letter_spaced;
 use crate::resources::{
     GraphicsState, Group, Mask, MaskImage, MaskSource, Resources, Tiling, text_string,
 };
@@ -1318,7 +1319,7 @@ impl<'w> PageWriter<'w> {
         let Some(font) = self.fonts.get_mut(face) else {
             return Err(Error::MissingFont(handle));
         };
-        let (segments, notes) = plan_text(font, &ids, run, self.marks.every_glyph());
+        let (segments, notes) = plan_text(font, &glyphs, &ids, run, self.marks.every_glyph());
         for note in notes {
             self.marks.note(note);
         }
@@ -1682,11 +1683,16 @@ const NO_TEXT: Note = Note::NoText("has glyphs that stand for no text");
 /// clusters, or whose clusters neither rise nor fall, is wrapped in
 /// `/ActualText` whole.
 ///
+/// A word of letter-spaced text (D66) is wrapped in `/ActualText` whole too,
+/// as readers may take the gaps in it for spaces. Not in a right-to-left run:
+/// poppler reads a replacement of several letters there backwards.
+///
 /// With `every_glyph` (D54), every mark is wrapped and every glyph under an
 /// `/ActualText` gets a stand-in for `ToUnicode`. Also returns what leaves
 /// a glyph without text even so.
 fn plan_text(
     font: &mut FontEntry,
+    glyphs: &[Glyph],
     ids: &[u16],
     run: &GlyphRunView<'_>,
     every_glyph: bool,
@@ -1737,6 +1743,15 @@ fn plan_text(
         offsets.get(i).map_or(text.len(), |o| *o as usize)
     };
     let id_of = |i: &usize| ids.get(*i).copied().unwrap_or(0);
+    let cluster_text = |offset: u32| text.get(offset as usize..cluster_end(offset)).unwrap_or("");
+    let in_word = |offset: u32| {
+        let cluster = cluster_text(offset);
+        !cluster.is_empty() && !cluster.contains(char::is_whitespace)
+    };
+    let spaced =
+        increasing && is_letter_spaced(font, glyphs, text, clusters, f64::from(run.size()));
+    // Whether the last segment is a word that may go on.
+    let mut word_open = false;
     let mut segments: Vec<Segment> = Vec::new();
     let mut start = 0;
     while start < ids.len() {
@@ -1745,7 +1760,10 @@ fn plan_text(
         while clusters.get(end) == Some(&offset) {
             end += 1;
         }
-        let cluster = text.get(offset as usize..cluster_end(offset)).unwrap_or("");
+        let cluster = cluster_text(offset);
+        // A word of one cluster has no gaps in it.
+        let goes_on = clusters.get(end).is_some_and(|next| in_word(*next));
+        let word = spaced && in_word(offset) && (word_open || goes_on);
         let (mut bases, mut marks): (Vec<usize>, Vec<usize>) =
             (start..end).partition(|i| font.advance(id_of(i)) > 0.0);
         if bases.is_empty() {
@@ -1775,6 +1793,25 @@ fn plan_text(
             let text = (actual.is_none() && !cluster.is_empty()).then_some(cluster);
             font.use_glyph(id_of(i), text);
         }
+        if word {
+            if !word_open {
+                segments.push(Segment {
+                    glyphs: Vec::new(),
+                    actual: Some(String::new()),
+                });
+            }
+            if let Some(Segment {
+                glyphs,
+                actual: Some(actual),
+            }) = segments.last_mut()
+            {
+                glyphs.extend(bases.into_iter().chain(marks));
+                actual.push_str(cluster);
+            }
+            word_open = goes_on;
+            start = end;
+            continue;
+        }
         Segment::push(&mut segments, bases, actual);
         // A mark the font encodes (a vowel sign, say) would get its
         // character back from the font's cmap; an empty replacement says
@@ -1788,6 +1825,9 @@ fn plan_text(
     }
     (segments, notes)
 }
+
+/// Gaps up to this fraction of the font size are rounding, not placement.
+pub(crate) const NO_GAP: f64 = 1e-4;
 
 /// Shows glyphs `indices` of a run: a text matrix at the first glyph, then a
 /// `TJ` with adjustments wherever a glyph is not where the previous one's
@@ -1823,7 +1863,7 @@ fn show(
         match pen {
             Some((px, py)) if (py - y).abs() < 1e-6 => {
                 let gap = x - px;
-                if gap.abs() > 1e-4 * size {
+                if gap.abs() > NO_GAP * size {
                     if !string.is_empty() {
                         array.push(Object::String(PdfString::hex(std::mem::take(&mut string))));
                     }

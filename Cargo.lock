@@ -606,6 +606,7 @@ dependencies = [
  "otf-fonts",
  "otf-fonts-bundled",
  "otf-fonts-core",
+ "otf-fonts-shape",
  "otf-fonts-subset",
  "otf-pdf-content",
  "otf-pdf-doc",

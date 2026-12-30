@@ -50,6 +50,11 @@ versioning: [SemVer](https://semver.org/).
 - **otf-pdf-syntax:** a damaged Flate or Brotli stream, read leniently, keeps
   everything that decodes before the damage. The output of the last 1 KiB of
   input before it was lost.
+- **otf-pdf-write:** letter-spaced words read back whole. Poppler takes the
+  gaps in them for spaces at some sizes ("INVOI CE" at 0.1 em), so each word
+  carries its text as `/ActualText` (D66). Nothing moves. Text that is only
+  kerned, and right-to-left text, is written as before. pdf.js does not read
+  `/ActualText`, and still splits words spaced by more than about 0.1 em.
 - **otf-pdf-font:** a small file could keep text extraction busy for minutes
   (a 445 KB one, over a minute): the code space of a CMap was read from the
   start for every byte shown, and its CID and Unicode ranges, and `/W` and
@@ -65,6 +70,8 @@ versioning: [SemVer](https://semver.org/).
   `CMap::parse` return a `Result`, and `CMap::parse` takes the `Limits`.
 
 ### Internal
+- `tsr measure:letter-spacing` measures how poppler and pdf.js read
+  letter-spaced text (D66).
 - Decided (D59): `otf-pdf-render` will turn a page into a 2D-Engine scene, not
   into pixels, and the JBIG2, JPX and CCITT decoders go into `otf-pixels`.
 - **otf-pdf-write:** a test holds the pixels given to 2D-Engine to what

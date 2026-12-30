@@ -157,7 +157,7 @@ let bytes = doc.save(&SaveOptions::default())?;
 | Box shadows (`SceneBuilder::box_shadow`), outer and inset | The shadow's density as a 150 dpi `DeviceGray` image in a luminosity soft mask, its colour filled under it, clipped by the box's vector path (`set_shadow_resolution`, `set_max_mask_pixels`) |
 | Content tags of the role `OC` (`LAYER_ROLE`), and `add_layer` | Layers to show and hide: marked content `/OC`, `/OCProperties` with which show and which are locked |
 | Annotations (`add_annotation`): note, highlight, underline, strikeout, free text, stamp, ink | Annotations with appearance streams that print; `Annot` elements when tagged |
-| Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText` |
+| Glyph runs with source text | Type0 fonts, subset; `ToUnicode`, `/ActualText`, which letter-spaced words have too |
 | Content tags (role, id, alt, lang) | Structure elements and marked content; everything else an artifact |
 
 A variable font is drawn at each glyph run's variations (the font's axes in

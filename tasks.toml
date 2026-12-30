@@ -82,14 +82,19 @@ run = "cargo build --release -p otf-pdf-cli && python3 scripts/check-interop.py"
 # pdf.js, and rebuild byte for byte. Needs qpdf, poppler-utils and Node;
 # pdf.js is pinned in scripts/pdfjs.
 [tasks.accept]
-run = "cargo test -p otf-pdf-write --test acceptance --test effects --test annotations --test layers && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
+run = "cargo test -p otf-pdf-write --test acceptance --test effects --test annotations --test layers --test letter_spacing && npm ci --prefix scripts/pdfjs --no-audit --no-fund && node scripts/check-pdfjs.mjs"
 env = { OTF_PDF_REQUIRE_TOOLS = "1" }
 
 # The PDF/UA-1 and PDF/A samples the tests write must pass veraPDF, and ones
 # that only claim to conform must not. Needs veraPDF, or podman or docker to run its
 # pinned image.
 [tasks.verapdf]
-run = "cargo test -p otf-pdf-write --test ua --test pdfa --test icc --test annotations --test layers && ./scripts/check-verapdf.sh"
+run = "cargo test -p otf-pdf-write --test ua --test pdfa --test icc --test annotations --test layers --test letter_spacing && ./scripts/check-verapdf.sh"
+
+# How poppler and pdf.js read letter-spaced text: the table in D66. Needs
+# poppler-utils and Node.
+[tasks."measure:letter-spacing"]
+run = "npm ci --prefix scripts/pdfjs --no-audit --no-fund && python3 scripts/measure-letter-spacing.py"
 
 # The supply chain: advisories, licences, sources and duplicates (deny.toml,
 # D60). Needs cargo-deny.

@@ -13,6 +13,7 @@ use std::sync::OnceLock;
 use otf_2d_engine_geom::Rect;
 use otf_2d_engine_scene::{FontIdentity, FontRef, GlyphRunView, Scene};
 use otf_fonts_core::{Font, GlyphId, Instance, OutlineFormat, Pen, Style, Tag, Variations};
+use otf_fonts_shape::Shaper;
 use otf_fonts_subset::{GlyphSet, Subset, SubsetOptions, subset};
 use otf_pdf_doc::Store;
 use otf_pdf_syntax::{Dict, Name, ObjId, Object, PdfString, Stream};
@@ -195,6 +196,8 @@ pub(crate) struct FontEntry {
     /// The glyphs the font's cmap maps a character to, with the first such
     /// character, built when first asked.
     encoded: OnceLock<HashMap<u32, char>>,
+    /// Shapes text in this face, made when first asked; `None` if it cannot.
+    shaper: OnceLock<Option<Shaper>>,
     /// What `ToUnicode` gives glyphs whose text is in `/ActualText` alone,
     /// where a profile wants every glyph mapped (D54).
     stand_ins: BTreeMap<u16, String>,
@@ -212,8 +215,16 @@ impl FontEntry {
             glyphs: GlyphSet::new(),
             used: false,
             encoded: OnceLock::new(),
+            shaper: OnceLock::new(),
             stand_ins: BTreeMap::new(),
         }
+    }
+
+    /// Shapes text in this face, if the font can be shaped with.
+    pub fn shaper(&self) -> Option<&Shaper> {
+        self.shaper
+            .get_or_init(|| Shaper::new(&self.font, &self.location).ok())
+            .as_ref()
     }
 
     /// Whether the font's cmap maps some character to `glyph`. Extractors
