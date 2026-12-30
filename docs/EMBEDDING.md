@@ -135,3 +135,4 @@ deterministic `Entropy` (in tests) so does encryption.
 
 The facade forbids `unsafe` and depends only on the allowlisted crates in
 `Cargo.toml` (DECISIONS.md D2). MSRV is 1.98.1 (DECISIONS.md D36).
+x86-64 programs are to be built with `-C target-cpu=x86-64-v3` (D67).

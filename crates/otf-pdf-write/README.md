@@ -7,3 +7,6 @@ and embedded with `ToUnicode` and `/ActualText`, so text drawn from shaped,
 source-annotated glyph runs extracts back exactly.
 
 Most users depend on the `otf-pdf` facade instead.
+
+Supported processors: x86-64-v3 (with AVX2; build with
+`-C target-cpu=x86-64-v3`) and any 64-bit ARM.
