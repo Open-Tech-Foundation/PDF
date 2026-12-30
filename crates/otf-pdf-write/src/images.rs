@@ -33,7 +33,8 @@ pub(crate) enum JpegSpace {
     Gray,
     Rgb,
     /// CMYK, or YCCK (the reader undoes the transform); `inverted` when
-    /// Adobe stored the samples inverted.
+    /// `otf-pixels` takes 255 for no ink, because an Adobe marker says so or
+    /// by assumption.
     Cmyk {
         inverted: bool,
     },
@@ -429,7 +430,7 @@ pub(crate) fn read_encoded(bytes: Vec<u8>) -> Result<ImageEntry> {
             (JpegColour::Gray, 1) => JpegSpace::Gray,
             (JpegColour::YCbCr | JpegColour::Rgb, 3) => JpegSpace::Rgb,
             (JpegColour::Cmyk | JpegColour::Ycck, 4) => JpegSpace::Cmyk {
-                inverted: header.inverted(),
+                inverted: header.ink_inversion().is_some(),
             },
             _ => return Err(Error::Unsupported("a JPEG with an unusual colour model")),
         };

@@ -6,12 +6,12 @@ black (bottom), so a renderer that reads them right shows those colours.
 
 - cmyk-adobe.jpg: as Pillow and Adobe applications write CMYK: an Adobe
   APP14 marker, samples stored inverted (255 for no ink).
-- cmyk-plain.jpg: no APP14 marker, samples stored as they are (255 for
-  full ink): the inverted image saved by Pillow, its marker then removed.
+- cmyk-unmarked.jpg: the same file without its marker, so nothing in it says
+  that the samples are inverted.
 """
 from pathlib import Path
 
-from PIL import Image, ImageChops
+from PIL import Image
 
 OUT = Path(__file__).resolve().parent.parent / "corpus" / "images"
 QUADRANTS = [
@@ -48,9 +48,8 @@ def without_app14(data):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     picture().save(OUT / "cmyk-adobe.jpg", quality=95)
-    inverted = OUT / "cmyk-plain.jpg"
-    ImageChops.invert(picture()).save(inverted, quality=95)
-    inverted.write_bytes(without_app14(inverted.read_bytes()))
+    marked = (OUT / "cmyk-adobe.jpg").read_bytes()
+    (OUT / "cmyk-unmarked.jpg").write_bytes(without_app14(marked))
 
 
 if __name__ == "__main__":

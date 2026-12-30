@@ -17,7 +17,9 @@ use otf_pdf_write::scene::{
     FillRule, ImageRef, Paint, Sampling, Scene, SceneBuilder, SceneUnit, StrokeStyle, TransformRef,
 };
 use otf_pdf_write::{Error, PdfWriter};
-use otf_pixels::{EncodeOptions, Format, Image, ImageDescriptor, PixelFormat};
+use otf_pixels::{
+    EncodeOptions, Format, Image, ImageDescriptor, InkInversion, PixelFormat, read_jpeg_header,
+};
 
 const SIZE: f64 = 100.0;
 const IMG: ImageRef = ImageRef(0);
@@ -212,10 +214,20 @@ fn cmyk_fixture(name: &str) -> Vec<u8> {
     std::fs::read(path).unwrap()
 }
 
-/// Checks a CMYK JPEG is embedded unchanged in `DeviceCMYK`, with
-/// `decode` as its `/Decode`, and renders in its colours.
-fn check_cmyk(name: &str, decode: Option<Vec<Object>>) {
+/// Checks a CMYK JPEG that `otf-pixels` takes as inverted for the reason
+/// `why` is embedded unchanged in `DeviceCMYK`, with the `/Decode` that
+/// inverts it, and renders in its colours.
+fn check_cmyk(name: &str, why: InkInversion) {
     let file = cmyk_fixture(name);
+    let header = read_jpeg_header(&file).unwrap();
+    assert_eq!(header.ink_inversion(), Some(why), "{name}");
+    // How `otf-pixels` opens it, by quadrant.
+    let opened = Image::from_stream(std::io::Cursor::new(file.clone()))
+        .unwrap()
+        .output(Format::Raw, EncodeOptions::default())
+        .bytes()
+        .unwrap();
+    let opened = &opened[opened.len() - 64 * 64 * 3..];
     let bytes = page(
         |w| w.add_encoded_image(IMG, file.clone()).unwrap(),
         |b| {
@@ -236,7 +248,9 @@ fn check_cmyk(name: &str, decode: Option<Vec<Object>>) {
     );
     assert_eq!(
         image.dict.get(b"Decode"),
-        decode.map(Object::Array).as_ref()
+        Some(&Object::Array(
+            [1, 0, 1, 0, 1, 0, 1, 0].map(Object::Int).to_vec()
+        ))
     );
     assert_eq!(&image.raw[..], &file[..], "the JPEG's bytes, unchanged");
     if let Some(r) = render(&bytes, name) {
@@ -252,19 +266,24 @@ fn check_cmyk(name: &str, decode: Option<Vec<Object>>) {
                 "{name} at ({x}, {y}): {:?}, not {expected:?}",
                 r.at(x, y)
             );
+            // Its inks are brighter, by formula, but the same ones.
+            let at = (y * 64 / 100 * 64 + x * 64 / 100) * 3;
+            let light = |rgb: &[u8]| -> Vec<bool> { rgb.iter().map(|v| *v > 128).collect() };
+            assert_eq!(light(&opened[at..at + 3]), light(&r.at(x, y)), "{name}");
         }
     }
 }
 
 #[test]
 fn an_adobe_cmyk_jpeg_is_embedded_inverted() {
-    let one_zero = [1, 0, 1, 0, 1, 0, 1, 0].map(Object::Int).to_vec();
-    check_cmyk("cmyk-adobe.jpg", Some(one_zero));
+    check_cmyk("cmyk-adobe.jpg", InkInversion::Marked);
 }
 
+/// Nothing in the file says its samples are inverted: it is embedded as
+/// `otf-pixels` opens it, which assumes so.
 #[test]
-fn a_plain_cmyk_jpeg_is_embedded_as_stored() {
-    check_cmyk("cmyk-plain.jpg", None);
+fn a_cmyk_jpeg_without_a_marker_is_embedded_inverted() {
+    check_cmyk("cmyk-unmarked.jpg", InkInversion::Assumed);
 }
 
 #[test]

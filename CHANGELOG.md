@@ -48,6 +48,11 @@ versioning: [SemVer](https://semver.org/).
   they render to the same pixels.
 
 ### Fixed
+- **otf-pdf-write:** a CMYK JPEG without an Adobe marker is written with the
+  `/Decode` that inverts it, as one with the marker is. Pixels 0.11 opens
+  both as inverted, as Chrome and libvips do, so the PDF now looks like the
+  image. One that stores full ink as 255, without a marker, was right before
+  and is now inverted.
 - **otf-pdf-syntax:** a damaged Flate or Brotli stream, read leniently, keeps
   everything that decodes before the damage. The output of the last 1 KiB of
   input before it was lost.
