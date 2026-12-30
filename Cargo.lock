@@ -611,9 +611,9 @@ dependencies = [
 
 [[package]]
 name = "otf-pixels"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "958063e86324efe297df09441d5ade383ca4d87ce32c074e9f471a2214cb9bd1"
+checksum = "3fb4c086547ec5965b26c16137fbe59850f831a613c472e1e9453e1ebf69e02e"
 dependencies = [
  "otf-pixels-codec-jpeg",
  "otf-pixels-codec-png",
@@ -624,18 +624,18 @@ dependencies = [
 
 [[package]]
 name = "otf-pixels-codec-jpeg"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4cdc859511447c6464c7b3b9596d1a4b0e83ca1c7e4c711a0173a61519d78865"
+checksum = "b41766d6278ecbe2bcd45c54e69ee4bab2ab6abce531b64dc5d7ff010dc469e8"
 dependencies = [
  "otf-pixels-core",
 ]
 
 [[package]]
 name = "otf-pixels-codec-png"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3919184b9014184d70afcca575db907449fb9d91a7e8a1f3b91eb78518b5e601"
+checksum = "cc9b6aaa3cac39fc993e1d8f89b45bc4349954bc21372f5c50068b4e3ce89c04"
 dependencies = [
  "otf-compress",
  "otf-pixels-core",
@@ -644,24 +644,24 @@ dependencies = [
 
 [[package]]
 name = "otf-pixels-codec-raw"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "24da62b7378832fdad08c9aeb0df625f4beb552b08b5247f8b5a32f1af2f63ef"
+checksum = "b4c50d3f8bc778494bec86863a41dbaa43c5234be84247b553dc05d8b32caccc"
 dependencies = [
  "otf-pixels-core",
 ]
 
 [[package]]
 name = "otf-pixels-core"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9ea23beaab7e5ac200d962b041112ea0bc73996bff08b85d6ab7ff45ea82ec3e"
+checksum = "674a0afe1273ca81b859b7d1040c2127954fa050e47ebd9fd7558532c8c46f96"
 
 [[package]]
 name = "otf-pixels-ops"
-version = "0.11.0"
+version = "0.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ba12b9fb0c8fc5d137f2e2c07e9c402751438c7025aab4b458658a552a8f5959"
+checksum = "d87f4cf96e403cc827328a9165fa22682670dd6689f179b2a262bcbb965580a4"
 dependencies = [
  "otf-pixels-core",
 ]
